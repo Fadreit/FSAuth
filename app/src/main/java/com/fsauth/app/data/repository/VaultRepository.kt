@@ -29,7 +29,8 @@ data class VaultItemDraft(
     val totpSecret: String = "",
     val noteContent: String = "",
     val tags: List<String> = emptyList(),
-    val starred: Boolean = false
+    val starred: Boolean = false,
+    val brandKey: String? = null
 )
 
 interface VaultRepository {
@@ -135,10 +136,16 @@ class SqlCipherVaultRepository(
         }
         val normalizedUrl = if (cleanPackage.isNotEmpty() && cleanUrl == cleanPackage) "" else cleanUrl
 
+        val resolvedBrandKey = draft.brandKey
+            ?.trim()
+            ?.takeIf { BrandCatalog.isKnownKey(it) }
+            ?.let { BrandCatalog.findByKey(it)?.key }
+            ?: DomainMatcher.inferBrandKey(resolvedTitle, normalizedUrl, cleanPackage, draft.type)
+
         val entity = VaultItemEntity(
             id = resolvedId,
             type = draft.type.name,
-            brandKey = DomainMatcher.inferBrandKey(resolvedTitle, normalizedUrl, cleanPackage, draft.type),
+            brandKey = resolvedBrandKey,
             title = resolvedTitle,
             username = draft.username.trim().ifEmpty {
                 if (draft.type == VaultItemType.NOTE) "安全笔记" else ""

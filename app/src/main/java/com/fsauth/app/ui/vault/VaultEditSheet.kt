@@ -1,16 +1,24 @@
 package com.fsauth.app.ui.vault
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -19,15 +27,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.fsauth.app.data.repository.BrandCatalog
+import com.fsauth.app.data.repository.DomainMatcher
 import com.fsauth.app.data.repository.VaultItemDraft
 import com.fsauth.app.domain.model.VaultItem
 import com.fsauth.app.domain.model.VaultItemType
 import com.fsauth.app.domain.util.PasswordGenConfig
 import com.fsauth.app.domain.util.PasswordGenerator
+import com.fsauth.app.ui.components.BrandIconBadge
+import com.fsauth.app.ui.components.BrandIconPickerSheet
 import com.fsauth.app.ui.components.FSAuthBottomSheet
 import com.fsauth.app.ui.components.FilterCapsuleChip
 import com.fsauth.app.ui.theme.FSAuthTheme
@@ -60,6 +74,26 @@ fun VaultEditSheet(
         mutableStateOf(editingItem?.tags?.joinToString(", ").orEmpty())
     }
     var noteContent by remember(editingItem?.id) { mutableStateOf(editingItem?.noteContent.orEmpty()) }
+    var showIconPicker by remember { mutableStateOf(false) }
+
+    var customBrandKey by remember(editingItem?.id) {
+        val initialCustom = editingItem?.let { item ->
+            val knownSpec = BrandCatalog.findByKey(item.brandKey)
+            val autoKey = DomainMatcher.inferBrandKey(item.title, item.url, item.packageName, item.type)
+            if (knownSpec != null && knownSpec.key != autoKey) knownSpec.key else null
+        }
+        mutableStateOf(initialCustom)
+    }
+
+    val autoResolvedBrandKey = remember(title, url, packageName, selectedType) {
+        DomainMatcher.inferBrandKey(
+            title = title,
+            url = url,
+            packageName = packageName,
+            type = selectedType
+        )
+    }
+    val effectiveBrandKey = customBrandKey ?: autoResolvedBrandKey
 
     FSAuthBottomSheet(title = if (isEditing) "编辑凭证" else "新建", onDismiss = onDismiss) {
         Column(
@@ -94,15 +128,58 @@ fun VaultEditSheet(
                 }
             }
 
-            OutlinedTextField(
-                value = title,
-                onValueChange = { title = it },
-                label = { Text("标题") },
-                placeholder = { Text("如：GitHub、支付宝、恢复码") },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(54.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .clickable { showIconPicker = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    BrandIconBadge(
+                        brandKey = effectiveBrandKey,
+                        fallbackTitle = title.ifBlank {
+                            when (selectedType) {
+                                VaultItemType.LOGIN -> "新"
+                                VaultItemType.TOTP -> "验"
+                                VaultItemType.NOTE -> "笔"
+                            }
+                        },
+                        size = 50.dp,
+                        cornerRadius = 14.dp
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(colors.bgSurface)
+                            .border(1.dp, colors.borderStrong, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "更换图标",
+                            tint = colors.primary,
+                            modifier = Modifier.size(11.dp)
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("标题") },
+                    placeholder = { Text("如：GitHub、支付宝、恢复码") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                )
+            }
 
             OutlinedTextField(
                 value = username,
@@ -257,7 +334,8 @@ fun VaultEditSheet(
                                 totpSecret = totpSecret,
                                 noteContent = noteContent,
                                 tags = parsedTags,
-                                starred = editingItem?.starred ?: false
+                                starred = editingItem?.starred ?: false,
+                                brandKey = customBrandKey
                             )
                         )
                     },
@@ -269,5 +347,15 @@ fun VaultEditSheet(
                 }
             }
         }
+    }
+
+    if (showIconPicker) {
+        BrandIconPickerSheet(
+            selectedBrandKey = customBrandKey,
+            autoResolvedBrandKey = autoResolvedBrandKey,
+            fallbackTitle = title,
+            onSelectBrandKey = { chosen -> customBrandKey = chosen },
+            onDismiss = { showIconPicker = false }
+        )
     }
 }

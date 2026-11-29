@@ -5,48 +5,30 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.fsauth.app.data.repository.BrandCatalog
+import com.fsauth.app.data.repository.DomainMatcher
 import com.fsauth.app.domain.model.VaultItem
-import com.fsauth.app.domain.model.VaultItemType
-
-private data class BrandBadgeStyle(
-    val background: Color,
-    val foreground: Color,
-    val label: String
-)
-
-private fun brandBadgeFor(item: VaultItem): BrandBadgeStyle = when (item.brandKey.lowercase()) {
-    "github" -> BrandBadgeStyle(Color(0xFF18181B), Color.White, "GH")
-    "alipay" -> BrandBadgeStyle(Color(0xFF1677FF), Color.White, "支")
-    "google" -> BrandBadgeStyle(Color(0xFFEA4335), Color.White, "G")
-    "wechat" -> BrandBadgeStyle(Color(0xFF07C160), Color.White, "微")
-    "bilibili" -> BrandBadgeStyle(Color(0xFFFB7299), Color.White, "B")
-    "steam" -> BrandBadgeStyle(Color(0xFF171A21), Color(0xFF66C0F4), "S")
-    "aws" -> BrandBadgeStyle(Color(0xFFFF9900), Color(0xFF111827), "AWS")
-    "proton" -> BrandBadgeStyle(Color(0xFF6D4AFF), Color.White, "P")
-    "note" -> BrandBadgeStyle(Color(0xFFF59E0B), Color.White, "N")
-    "weibo" -> BrandBadgeStyle(Color(0xFFE6162D), Color.White, "微")
-    else -> BrandBadgeStyle(
-        background = Color(0xFF4F46E5),
-        foreground = Color.White,
-        label = item.title.take(1).uppercase().ifEmpty { "?" }
-    )
-}
+import com.fsauth.app.ui.theme.FSAuthTheme
 
 /**
  * 100% offline brand/initial avatar badge — never makes network favicon requests.
+ * Renders:
+ * 1. Curated brand color rounded tile + crisp white Simple Icons monochrome vector glyph
+ * 2. General category Material vector icon (for notes, banks, servers, etc.)
+ * 3. Deterministic soft-palette initial avatar for unmatched entries
  */
 @Composable
 fun BrandAvatar(
@@ -55,36 +37,90 @@ fun BrandAvatar(
     cornerRadius: Dp = 12.dp,
     modifier: Modifier = Modifier
 ) {
-    val style = brandBadgeFor(item)
+    val resolvedKey = remember(item.brandKey, item.title, item.url, item.packageName, item.type) {
+        if (BrandCatalog.isKnownKey(item.brandKey)) {
+            item.brandKey
+        } else {
+            DomainMatcher.inferBrandKey(
+                title = item.title,
+                url = item.url,
+                packageName = item.packageName,
+                type = item.type
+            )
+        }
+    }
+    BrandIconBadge(
+        brandKey = resolvedKey,
+        fallbackTitle = item.title,
+        size = size,
+        cornerRadius = cornerRadius,
+        modifier = modifier
+    )
+}
+
+@Composable
+fun BrandIconBadge(
+    brandKey: String?,
+    fallbackTitle: String,
+    size: Dp = 40.dp,
+    cornerRadius: Dp = 12.dp,
+    modifier: Modifier = Modifier
+) {
+    val isDark = FSAuthTheme.colors.isDark
+    val spec = remember(brandKey) { BrandCatalog.findByKey(brandKey) }
+    val drawableRes = remember(spec?.key) { BrandIconRegistry.drawableResFor(spec?.key) }
+    val generalVector = remember(spec?.key) { BrandIconRegistry.generalVectorFor(spec?.key) }
+
+    val backgroundColor = remember(spec?.colorArgb, fallbackTitle) {
+        if (spec != null) {
+            Color(spec.colorArgb)
+        } else {
+            Color(BrandCatalog.fallbackColorFor(fallbackTitle))
+        }
+    }
+    val borderColor = if (isDark) {
+        Color.White.copy(alpha = 0.16f)
+    } else {
+        Color.Black.copy(alpha = 0.08f)
+    }
     val shape = RoundedCornerShape(cornerRadius)
 
     Box(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(style.background)
-            .border(1.dp, Color.Gray.copy(alpha = 0.14f), shape),
+            .background(backgroundColor)
+            .border(1.dp, borderColor, shape),
         contentAlignment = Alignment.Center
     ) {
-        if (item.type == VaultItemType.NOTE || item.brandKey == "note") {
-            Icon(
-                imageVector = Icons.Rounded.Description,
-                contentDescription = null,
-                tint = style.foreground,
-                modifier = Modifier.size(size * 0.48f)
-            )
-        } else {
-            val fontSize = when {
-                style.label.length >= 3 -> (size.value * 0.27f).sp
-                style.label.length == 2 -> (size.value * 0.34f).sp
-                else -> (size.value * 0.40f).sp
+        when {
+            drawableRes != null -> {
+                Icon(
+                    painter = painterResource(id = drawableRes),
+                    contentDescription = spec?.displayName,
+                    tint = Color.White,
+                    modifier = Modifier.size(size * 0.54f)
+                )
             }
-            Text(
-                text = style.label,
-                color = style.foreground,
-                fontWeight = FontWeight.Bold,
-                fontSize = fontSize
-            )
+
+            generalVector != null -> {
+                Icon(
+                    imageVector = generalVector,
+                    contentDescription = spec?.displayName,
+                    tint = Color.White,
+                    modifier = Modifier.size(size * 0.52f)
+                )
+            }
+
+            else -> {
+                val initial = fallbackTitle.trim().take(1).uppercase().ifEmpty { "?" }
+                Text(
+                    text = initial,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = (size.value * 0.42f).sp
+                )
+            }
         }
     }
 }

@@ -53,7 +53,12 @@ object DomainMatcher {
     }
 
     /**
-     * Infers one of the built-in offline brand avatar keys without making any network requests.
+     * Infers a built-in offline icon key from [BrandCatalog] without making any network requests.
+     * Matching priority:
+     * 1. Exact Android packageName match (brands first, then general icons)
+     * 2. Exact host match, then registrable domain (eTLD+1) match (brands first, then general icons)
+     * 3. Title keyword match with word-boundary protection for short ASCII tokens
+     * Returns "" when unmatched so UI renders a deterministic soft-palette initial avatar.
      */
     fun inferBrandKey(
         title: String,
@@ -62,18 +67,102 @@ object DomainMatcher {
         type: VaultItemType = VaultItemType.LOGIN
     ): String {
         if (type == VaultItemType.NOTE) return "note"
-        val haystack = "$title $url $packageName".lowercase()
-        return when {
-            "github" in haystack -> "github"
-            "alipay" in haystack || "支付宝" in haystack -> "alipay"
-            "google" in haystack || "gmail" in haystack -> "google"
-            "wechat" in haystack || "weixin" in haystack || "微信" in haystack || "com.tencent.mm" in haystack -> "wechat"
-            "bilibili" in haystack || "bili" in haystack || "哔哩" in haystack -> "bilibili"
-            "steam" in haystack -> "steam"
-            "aws" in haystack || "amazon" in haystack -> "aws"
-            "proton" in haystack -> "proton"
-            "weibo" in haystack || "微博" in haystack -> "weibo"
-            else -> title.trim().lowercase().take(24)
+
+        val normalizedPkg = packageName.trim().lowercase()
+        val host = extractHost(url)
+        val regDomain = extractRegistrableDomain(url)
+        val normalizedTitle = title.trim().lowercase()
+
+        // Priority 1: Android package name match
+        if (normalizedPkg.isNotEmpty()) {
+            findByPackage(BrandCatalog.brands, normalizedPkg)?.let { return it.key }
+            findByPackage(BrandCatalog.generalIcons, normalizedPkg)?.let { return it.key }
         }
+
+        // Priority 2: Exact host match (e.g. mail.google.com -> gmail), then eTLD+1 match
+        if (host.isNotEmpty()) {
+            findByExactHost(BrandCatalog.brands, host)?.let { return it.key }
+            findByExactHost(BrandCatalog.generalIcons, host)?.let { return it.key }
+        }
+        if (regDomain.isNotEmpty()) {
+            findByRegistrableDomain(BrandCatalog.brands, regDomain)?.let { return it.key }
+            findByRegistrableDomain(BrandCatalog.generalIcons, regDomain)?.let { return it.key }
+        }
+
+        // Priority 3: Title keyword match (longest keyword wins; short ASCII tokens require boundaries)
+        if (normalizedTitle.isNotEmpty()) {
+            findByTitleKeyword(BrandCatalog.brands, normalizedTitle)?.let { return it.key }
+            findByTitleKeyword(BrandCatalog.generalIcons, normalizedTitle)?.let { return it.key }
+        }
+
+        return ""
+    }
+
+    private fun findByPackage(specs: List<BrandSpec>, normalizedPkg: String): BrandSpec? {
+        return specs.firstOrNull { spec ->
+            spec.packages.any { it.equals(normalizedPkg, ignoreCase = true) }
+        }
+    }
+
+    private fun findByExactHost(specs: List<BrandSpec>, host: String): BrandSpec? {
+        var bestSpec: BrandSpec? = null
+        var bestLen = 0
+        for (spec in specs) {
+            for (rawDomain in spec.domains) {
+                val clean = rawDomain.lowercase()
+                if ((host == clean || host.endsWith(".$clean")) && clean.length > bestLen) {
+                    bestLen = clean.length
+                    bestSpec = spec
+                }
+            }
+        }
+        return bestSpec
+    }
+
+    private fun findByRegistrableDomain(specs: List<BrandSpec>, regDomain: String): BrandSpec? {
+        return specs.firstOrNull { spec ->
+            spec.domains.any { domain ->
+                val clean = domain.lowercase()
+                clean == regDomain && extractRegistrableDomain(clean) == regDomain
+            }
+        }
+    }
+
+    private fun findByTitleKeyword(specs: List<BrandSpec>, normalizedTitle: String): BrandSpec? {
+        var bestSpec: BrandSpec? = null
+        var bestScore = 0
+        for (spec in specs) {
+            for (rawKw in spec.keywords) {
+                val kw = rawKw.trim().lowercase()
+                if (kw.isEmpty()) continue
+                if (matchesKeyword(normalizedTitle, kw) && kw.length > bestScore) {
+                    bestScore = kw.length
+                    bestSpec = spec
+                }
+            }
+        }
+        return bestSpec
+    }
+
+    private fun matchesKeyword(haystack: String, keyword: String): Boolean {
+        val isShortAscii = keyword.length <= 3 && keyword.all { it.code < 128 }
+        if (!isShortAscii) {
+            return haystack.contains(keyword)
+        }
+        var searchFrom = 0
+        while (searchFrom <= haystack.length - keyword.length) {
+            val idx = haystack.indexOf(keyword, searchFrom)
+            if (idx < 0) return false
+            val leftOk = idx == 0 || !isAsciiWordChar(haystack[idx - 1])
+            val rightIndex = idx + keyword.length
+            val rightOk = rightIndex >= haystack.length || !isAsciiWordChar(haystack[rightIndex])
+            if (leftOk && rightOk) return true
+            searchFrom = idx + 1
+        }
+        return false
+    }
+
+    private fun isAsciiWordChar(ch: Char): Boolean {
+        return (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9')
     }
 }
