@@ -32,7 +32,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import com.fsauth.app.ui.components.FSAuthBrandIcon
+import com.fsauth.app.ui.components.FSAuthHeroLogo
 import com.fsauth.app.ui.theme.FSAuthTheme
 import kotlinx.coroutines.delay
 
@@ -77,21 +77,13 @@ fun LockScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            FSAuthBrandIcon(size = 58.dp, cornerRadius = 17.dp)
+            FSAuthHeroLogo(emblemHeight = 72.dp, wordmarkSize = 26.sp)
 
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = "FSAuth",
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.textPrimary
-                )
-                Text(
-                    text = "输入主密码解锁",
-                    fontSize = 12.5.sp,
-                    color = colors.textSecondary
-                )
-            }
+            Text(
+                text = "输入主密码解锁",
+                fontSize = 13.sp,
+                color = colors.textSecondary
+            )
 
             OutlinedTextField(
                 value = masterPassword,

@@ -4,6 +4,15 @@
 
 ---
 
+## [1.0.4] - 2026-11-29
+
+### 视觉与品牌升级（Changed）
+- **全新品牌 Logo 视觉落地**：采用「六边形几何锁形 `FS` 徽标（含珊瑚红核心方块 `#DD5241`）+ 粗黑无衬线 `FSAuth` 字标」全新设计，全链路矢量重构 Android 桌面自适应图标（纯白底 + 黑曜石黑主体 + 珊瑚红点缀）并新增 **Android 13+ Material You 单色主题图标**（`ic_launcher_monochrome`）。
+- **欢迎页无边框 Logo 编排入场动画**：欢迎页顶部改为无边框完整品牌 Logo，打开即播放精致编排动效——六边形 `FS` 锁体居中展开、顶部圆角锁梁自上而下轻弹落锁、核心珊瑚红方块弹性点亮，紧接着粗黑 `FSAuth` 字标顺滑上浮落位（全绘制期驱动，零每帧重组）。
+- **全场景品牌标识与深色主题适配**：锁屏页切换为无边框品牌 Logo（去除重复纯文本标题），凭证库与验证器顶栏采用「无边框 `FS` 锁形徽标 + 粗黑 `FSAuth` 字标」，深空灰与纯黑（OLED）主题下自动反转为纯白主体配亮珊瑚红核心。
+
+---
+
 ## [1.0.3] - 2026-11-29
 
 ### 体验优化（Changed）
@@ -64,6 +73,7 @@ FSAuth 首个正式版本，提供纯本地、零网络权限的 Android 一体�
   - 统一「凭证库」与「验证器」顶部几何盾锁品牌标识，右下角提供弹性动态展开的新建列表菜单。
   - 内置三步首次启动引导、系统自动填充及国产 ROM 权限设置说明，设置页集成「关于 FSAuth」「检查更新」与 GitHub 主页快捷入口。
 
+[1.0.4]: https://github.com/Fadreit/FSAuth/releases/tag/v1.0.4
 [1.0.3]: https://github.com/Fadreit/FSAuth/releases/tag/v1.0.3
 [1.0.2]: https://github.com/Fadreit/FSAuth/releases/tag/v1.0.2
 [1.0.1]: https://github.com/Fadreit/FSAuth/releases/tag/v1.0.1

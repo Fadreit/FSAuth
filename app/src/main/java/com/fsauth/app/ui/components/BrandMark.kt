@@ -1,22 +1,15 @@
 package com.fsauth.app.ui.components
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,44 +18,294 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathMeasure
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.fsauth.app.ui.theme.FSAuthColors
 import com.fsauth.app.ui.theme.FSAuthTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private val ObsidianInk = Color(0xFF0D0F12)
+private val DarkBadgeSurface = Color(0xFF161922)
+private val CoralCoreLight = Color(0xFFDD5241)
+private val CoralCoreDark = Color(0xFFEA5B4A)
+private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+
 /**
- * Artistic geometric shield + keyhole emblem used across Vault, Authenticator, Settings, and Lock screens.
+ * Canonical vector geometry for the user-designed FSAuth emblem:
+ * rounded padlock shackle + isometric hexagonal "FS" body + center coral-red rounded square.
+ * Matches `ic_launcher_foreground.xml` pixel-for-pixel in the 108x108 Adaptive Icon coordinate space.
+ */
+private object FSAuthEmblemPaths {
+    private fun parse(d: String): Path = PathParser().parsePathString(d).toPath()
+
+    val shacklePath: Path by lazy {
+        parse("M36.3,44.0 V33.0 A10.5,10.5 0 0,1 46.8,22.5 H61.2 A10.5,10.5 0 0,1 71.7,33.0 V44.0 L65.4,40.2 V33.0 A4.2,4.2 0 0,0 61.2,28.8 H46.8 A4.2,4.2 0 0,0 42.6,33.0 V40.2 Z")
+    }
+
+    val hexBodyPath: Path by lazy {
+        parse("M54.0,36.3 L78.6,51.2 V61.4 L72.0,57.4 V54.9 L57.3,46.0 V53.9 L78.6,66.8 V74.2 L54.0,85.5 L39.0,78.6 V71.3 L54.0,78.2 L70.95,69.85 L50.7,57.6 V46.0 L36.0,54.9 V64.0 L48.0,56.7 V64.2 L36.0,71.5 V77.2 L29.4,74.2 V51.2 Z")
+    }
+
+    val coreSquarePath: Path by lazy {
+        parse("M51.7,65.3 H56.3 A0.8,0.8 0 0,1 57.1,66.1 V70.7 A0.8,0.8 0 0,1 56.3,71.5 H51.7 A0.8,0.8 0 0,1 50.9,70.7 V66.1 A0.8,0.8 0 0,1 51.7,65.3 Z")
+    }
+
+    // Tight optical bounds of the padlock-hexagon emblem (aspect ratio 54 : 66)
+    const val EMBLEM_LEFT = 27.0f
+    const val EMBLEM_TOP = 21.0f
+    const val EMBLEM_WIDTH = 54.0f
+    const val EMBLEM_HEIGHT = 66.0f
+    const val CORE_CENTER_X = 54.0f
+    const val CORE_CENTER_Y = 68.4f
+    const val HEX_CENTER_X = 54.0f
+    const val HEX_CENTER_Y = 61.0f
+}
+
+private fun emblemColorsFor(colors: FSAuthColors): Pair<Color, Color> {
+    return if (colors.isDark) {
+        Color.White to CoralCoreDark
+    } else {
+        ObsidianInk to CoralCoreLight
+    }
+}
+
+private fun badgeColorsFor(colors: FSAuthColors): Triple<Color, Color, Color> {
+    return if (colors.isDark) {
+        Triple(DarkBadgeSurface, Color.White, Color.White.copy(alpha = 0.16f))
+    } else {
+        Triple(Color.White, ObsidianInk, ObsidianInk.copy(alpha = 0.13f))
+    }
+}
+
+private fun DrawScope.drawEmblemPaths(
+    inkColor: Color,
+    accentColor: Color
+) {
+    drawPath(path = FSAuthEmblemPaths.shacklePath, color = inkColor)
+    drawPath(path = FSAuthEmblemPaths.hexBodyPath, color = inkColor)
+    drawPath(path = FSAuthEmblemPaths.coreSquarePath, color = accentColor)
+}
+
+/**
+ * Borderless hexagonal padlock "FS" emblem (with center coral-red square accent).
+ * Automatically adapts to Light/Warm (obsidian ink) and Dark/OLED (crisp white).
  */
 @Composable
-fun FSAuthBrandIcon(
-    size: Dp = 31.dp,
-    cornerRadius: Dp = 10.dp,
+fun FSAuthEmblem(
+    height: Dp = 32.dp,
     modifier: Modifier = Modifier
 ) {
     val colors = FSAuthTheme.colors
-    val bgBrush = Brush.linearGradient(
-        colors = listOf(colors.brandGradStart, colors.brandGradMid, colors.brandGradEnd)
-    )
+    val (inkColor, accentColor) = emblemColorsFor(colors)
+    val width = height * (FSAuthEmblemPaths.EMBLEM_WIDTH / FSAuthEmblemPaths.EMBLEM_HEIGHT)
+
+    Canvas(modifier = modifier.size(width = width, height = height)) {
+        val scaleFactor = this.size.height / FSAuthEmblemPaths.EMBLEM_HEIGHT
+        withTransform({
+            scale(scaleX = scaleFactor, scaleY = scaleFactor, pivot = Offset.Zero)
+            translate(left = -FSAuthEmblemPaths.EMBLEM_LEFT, top = -FSAuthEmblemPaths.EMBLEM_TOP)
+        }) {
+            drawEmblemPaths(inkColor = inkColor, accentColor = accentColor)
+        }
+    }
+}
+
+/**
+ * Borderless vertical brand lockup (Padlock-Hexagon FS Emblem + Bold Geometric "FSAuth" wordmark)
+ * for static hero surfaces such as the Lock screen.
+ */
+@Composable
+fun FSAuthHeroLogo(
+    emblemHeight: Dp = 74.dp,
+    wordmarkSize: TextUnit = 26.sp,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        FSAuthEmblem(height = emblemHeight)
+        FSAuthWordmark(fontSize = wordmarkSize)
+    }
+}
+
+/**
+ * Choreographed Google / Material-Motion style borderless hero logo for the welcome screen:
+ * 1) Hexagonal "FS" body scales & settles cleanly into place
+ * 2) Top padlock shackle slides down and clicks shut with a subtle physical spring
+ * 3) Center coral-red security square blooms crisply at the core
+ * 4) Bold black "FSAuth" wordmark glides smoothly into place below
+ * All animation values are read strictly inside Canvas draw / graphicsLayer (zero per-frame recomposition).
+ */
+@Composable
+fun AnimatedFSAuthLogo(
+    emblemHeight: Dp = 96.dp,
+    wordmarkSize: TextUnit = 32.sp,
+    modifier: Modifier = Modifier
+) {
+    val colors = FSAuthTheme.colors
+    val density = LocalDensity.current
+    val (inkColor, accentColor) = emblemColorsFor(colors)
+    val emblemWidth = emblemHeight * (FSAuthEmblemPaths.EMBLEM_WIDTH / FSAuthEmblemPaths.EMBLEM_HEIGHT)
+    val wordmarkOffsetPx = remember(density) { with(density) { 12.dp.toPx() } }
+
+    val hexAlpha = remember { Animatable(0f) }
+    val hexScale = remember { Animatable(0.84f) }
+    val shackleAlpha = remember { Animatable(0f) }
+    val shackleOffsetY = remember { Animatable(-11.5f) }
+    val coreScale = remember { Animatable(0f) }
+    val coreAlpha = remember { Animatable(0f) }
+    val wordmarkProgress = remember { Animatable(0f) }
+
+    LaunchedEffect(Unit) {
+        // 1. Hexagonal FS body enters smoothly
+        launch {
+            hexAlpha.animateTo(1f, tween(durationMillis = 320, easing = EmphasizedDecelerate))
+        }
+        launch {
+            hexScale.animateTo(1f, tween(durationMillis = 420, easing = EmphasizedDecelerate))
+        }
+
+        // 2. Padlock shackle drops and locks shut with a crisp tactile spring
+        launch {
+            delay(130L)
+            launch {
+                shackleAlpha.animateTo(1f, tween(durationMillis = 220, easing = EmphasizedDecelerate))
+            }
+            shackleOffsetY.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(
+                    dampingRatio = 0.68f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+
+        // 3. Center coral-red square pops cleanly into focus
+        launch {
+            delay(320L)
+            launch {
+                coreAlpha.animateTo(1f, tween(durationMillis = 200, easing = EmphasizedDecelerate))
+            }
+            coreScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.58f,
+                    stiffness = Spring.StiffnessMedium
+                )
+            )
+        }
+
+        // 4. Bold geometric "FSAuth" wordmark settles cleanly below
+        launch {
+            delay(400L)
+            wordmarkProgress.animateTo(1f, tween(durationMillis = 420, easing = EmphasizedDecelerate))
+        }
+    }
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Canvas(modifier = Modifier.size(width = emblemWidth, height = emblemHeight)) {
+            val scaleFactor = this.size.height / FSAuthEmblemPaths.EMBLEM_HEIGHT
+            withTransform({
+                scale(scaleX = scaleFactor, scaleY = scaleFactor, pivot = Offset.Zero)
+                translate(left = -FSAuthEmblemPaths.EMBLEM_LEFT, top = -FSAuthEmblemPaths.EMBLEM_TOP)
+            }) {
+                // Shackle sliding smoothly down into locked position
+                val sAlpha = shackleAlpha.value
+                if (sAlpha > 0f) {
+                    withTransform({
+                        translate(left = 0f, top = shackleOffsetY.value)
+                    }) {
+                        drawPath(
+                            path = FSAuthEmblemPaths.shacklePath,
+                            color = inkColor.copy(alpha = sAlpha)
+                        )
+                    }
+                }
+
+                // Hexagonal FS body
+                val hAlpha = hexAlpha.value
+                if (hAlpha > 0f) {
+                    val hs = hexScale.value
+                    withTransform({
+                        scale(
+                            scaleX = hs,
+                            scaleY = hs,
+                            pivot = Offset(FSAuthEmblemPaths.HEX_CENTER_X, FSAuthEmblemPaths.HEX_CENTER_Y)
+                        )
+                    }) {
+                        drawPath(
+                            path = FSAuthEmblemPaths.hexBodyPath,
+                            color = inkColor.copy(alpha = hAlpha)
+                        )
+                    }
+                }
+
+                // Coral-red square core blooming in
+                val cScale = coreScale.value
+                val cAlpha = coreAlpha.value
+                if (cScale > 0.01f && cAlpha > 0f) {
+                    withTransform({
+                        scale(
+                            scaleX = cScale,
+                            scaleY = cScale,
+                            pivot = Offset(FSAuthEmblemPaths.CORE_CENTER_X, FSAuthEmblemPaths.CORE_CENTER_Y)
+                        )
+                    }) {
+                        drawPath(
+                            path = FSAuthEmblemPaths.coreSquarePath,
+                            color = accentColor.copy(alpha = cAlpha)
+                        )
+                    }
+                }
+            }
+        }
+
+        FSAuthWordmark(
+            fontSize = wordmarkSize,
+            modifier = Modifier.graphicsLayer {
+                val p = wordmarkProgress.value
+                alpha = p
+                translationY = (1f - p) * wordmarkOffsetPx
+            }
+        )
+    }
+}
+
+/**
+ * Square rounded-tile brand icon showing the hexagonal padlock "FS" emblem.
+ * Used in Settings summary, About, Check Update, and Onboarding setup wizard header.
+ * Pure white tile + obsidian ink on Light/Warm; obsidian tile + crisp white on Dark/OLED.
+ */
+@Composable
+fun FSAuthBrandIcon(
+    size: Dp = 44.dp,
+    cornerRadius: Dp = 13.dp,
+    modifier: Modifier = Modifier
+) {
+    val colors = FSAuthTheme.colors
+    val (tileBg, inkColor, borderColor) = badgeColorsFor(colors)
+    val accentColor = if (colors.isDark) CoralCoreDark else CoralCoreLight
 
     Canvas(
         modifier = modifier
@@ -70,265 +313,31 @@ fun FSAuthBrandIcon(
             .clip(RoundedCornerShape(cornerRadius))
     ) {
         val w = this.size.width
-        val h = this.size.height
         val radiusPx = cornerRadius.toPx()
 
         drawRoundRect(
-            brush = bgBrush,
+            color = tileBg,
             cornerRadius = CornerRadius(radiusPx, radiusPx)
         )
-
         drawRoundRect(
-            color = Color.White.copy(alpha = 0.24f),
+            color = borderColor,
             cornerRadius = CornerRadius(radiusPx, radiusPx),
-            style = Stroke(width = w * 0.042f)
+            style = Stroke(width = (w * 0.032f).coerceAtLeast(1.2f))
         )
 
-        val shieldPath = buildShieldPath(w, h)
-
-        drawPath(
-            path = shieldPath,
-            color = Color.White.copy(alpha = 0.18f)
-        )
-        drawPath(
-            path = shieldPath,
-            color = Color.White.copy(alpha = 0.94f),
-            style = Stroke(width = w * 0.048f, join = StrokeJoin.Round)
-        )
-
-        drawKeyhole(w, h, alpha = 1f)
+        // Frame the 14..94 (80x80) viewport inside the rounded tile for crisp breathing margins
+        val scaleFactor = w / 80f
+        withTransform({
+            scale(scaleX = scaleFactor, scaleY = scaleFactor, pivot = Offset.Zero)
+            translate(left = -14f, top = -14f)
+        }) {
+            drawEmblemPaths(inkColor = inkColor, accentColor = accentColor)
+        }
     }
 }
 
 /**
- * Choreographed animated hero emblem for the first-launch welcome screen:
- * 1) Rounded badge springs in
- * 2) Shield contour draws stroke-by-stroke with soft inner fill bloom
- * 3) Precision keyhole illuminates
- * 4) Subtle ambient breathing halo pulses softly behind the emblem
- */
-@Composable
-fun AnimatedFSAuthLogo(
-    size: Dp = 88.dp,
-    cornerRadius: Dp = 26.dp,
-    modifier: Modifier = Modifier
-) {
-    val colors = FSAuthTheme.colors
-    val badgeScale = remember { Animatable(0.72f) }
-    val badgeAlpha = remember { Animatable(0f) }
-    val shieldDrawProgress = remember { Animatable(0f) }
-    val shieldFillAlpha = remember { Animatable(0f) }
-    val keyholeAlpha = remember { Animatable(0f) }
-    val keyholeScale = remember { Animatable(0.65f) }
-
-    LaunchedEffect(Unit) {
-        launch {
-            badgeAlpha.animateTo(1f, tween(280, easing = FastOutSlowInEasing))
-        }
-        launch {
-            badgeScale.animateTo(
-                targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = 0.64f,
-                    stiffness = Spring.StiffnessMediumLow
-                )
-            )
-        }
-        delay(180L)
-        launch {
-            shieldDrawProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 560, easing = FastOutSlowInEasing)
-            )
-        }
-        delay(260L)
-        launch {
-            shieldFillAlpha.animateTo(0.19f, tween(340, easing = FastOutSlowInEasing))
-        }
-        delay(120L)
-        launch {
-            keyholeAlpha.animateTo(1f, tween(280, easing = FastOutSlowInEasing))
-        }
-        launch {
-            keyholeScale.animateTo(
-                targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = 0.68f,
-                    stiffness = Spring.StiffnessMedium
-                )
-            )
-        }
-    }
-
-    val infiniteTransition = rememberInfiniteTransition(label = "welcome_logo_halo")
-    val haloScaleState = infiniteTransition.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 1.09f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "halo_scale"
-    )
-    val haloAlphaState = infiniteTransition.animateFloat(
-        initialValue = 0.14f,
-        targetValue = 0.28f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "halo_alpha"
-    )
-
-    val bgBrush = remember(colors.brandGradStart, colors.brandGradMid, colors.brandGradEnd) {
-        Brush.linearGradient(
-            colors = listOf(colors.brandGradStart, colors.brandGradMid, colors.brandGradEnd)
-        )
-    }
-    // Static radial brush; dynamic breathing alpha & scale stay strictly on GPU graphicsLayer
-    // so AnimatedFSAuthLogo never recomposes on every animation frame.
-    val haloBrush = remember(colors.brandGradMid, colors.brandGradEnd) {
-        Brush.radialGradient(
-            colors = listOf(
-                colors.brandGradMid,
-                colors.brandGradEnd.copy(alpha = 0.45f),
-                Color.Transparent
-            )
-        )
-    }
-    val pathMeasure = remember { PathMeasure() }
-    val animatedShieldPath = remember { Path() }
-
-    Box(
-        modifier = modifier.size(size * 1.65f),
-        contentAlignment = Alignment.Center
-    ) {
-        // Ambient breathing halo (draw/layer phase only)
-        Box(
-            modifier = Modifier
-                .size(size * 1.62f)
-                .graphicsLayer {
-                    val s = haloScaleState.value
-                    scaleX = s
-                    scaleY = s
-                    alpha = haloAlphaState.value * badgeAlpha.value
-                }
-                .clip(CircleShape)
-                .background(haloBrush)
-        )
-
-        val shape = RoundedCornerShape(cornerRadius)
-        Canvas(
-            modifier = Modifier
-                .size(size)
-                .graphicsLayer {
-                    scaleX = badgeScale.value
-                    scaleY = badgeScale.value
-                    alpha = badgeAlpha.value
-                }
-                .shadow(
-                    elevation = 20.dp,
-                    shape = shape,
-                    ambientColor = colors.brandGradStart.copy(alpha = 0.35f),
-                    spotColor = colors.brandGradStart.copy(alpha = 0.38f)
-                )
-                .clip(shape)
-        ) {
-            val w = this.size.width
-            val h = this.size.height
-            val radiusPx = cornerRadius.toPx()
-
-            drawRoundRect(
-                brush = bgBrush,
-                cornerRadius = CornerRadius(radiusPx, radiusPx)
-            )
-            drawRoundRect(
-                color = Color.White.copy(alpha = 0.26f),
-                cornerRadius = CornerRadius(radiusPx, radiusPx),
-                style = Stroke(width = w * 0.036f)
-            )
-
-            val shieldPath = buildShieldPath(w, h)
-            if (shieldFillAlpha.value > 0f) {
-                drawPath(
-                    path = shieldPath,
-                    color = Color.White.copy(alpha = shieldFillAlpha.value)
-                )
-            }
-
-            if (shieldDrawProgress.value > 0f) {
-                pathMeasure.setPath(shieldPath, false)
-                animatedShieldPath.reset()
-                pathMeasure.getSegment(
-                    startDistance = 0f,
-                    stopDistance = pathMeasure.length * shieldDrawProgress.value,
-                    destination = animatedShieldPath,
-                    startWithMoveTo = true
-                )
-                drawPath(
-                    path = animatedShieldPath,
-                    color = Color.White.copy(alpha = 0.96f),
-                    style = Stroke(
-                        width = w * 0.046f,
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round
-                    )
-                )
-            }
-
-            if (keyholeAlpha.value > 0f) {
-                scale(
-                    scale = keyholeScale.value,
-                    pivot = Offset(w * 0.50f, h * 0.51f)
-                ) {
-                    drawKeyhole(w, h, alpha = keyholeAlpha.value)
-                }
-            }
-        }
-    }
-}
-
-private fun buildShieldPath(w: Float, h: Float): Path = Path().apply {
-    moveTo(w * 0.50f, h * 0.21f)
-    lineTo(w * 0.74f, h * 0.31f)
-    lineTo(w * 0.74f, h * 0.485f)
-    cubicTo(
-        w * 0.74f, h * 0.635f,
-        w * 0.635f, h * 0.758f,
-        w * 0.50f, h * 0.803f
-    )
-    cubicTo(
-        w * 0.365f, h * 0.758f,
-        w * 0.26f, h * 0.635f,
-        w * 0.26f, h * 0.485f
-    )
-    lineTo(w * 0.26f, h * 0.31f)
-    close()
-}
-
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawKeyhole(
-    w: Float,
-    h: Float,
-    alpha: Float
-) {
-    val color = Color.White.copy(alpha = alpha)
-    drawCircle(
-        color = color,
-        radius = w * 0.073f,
-        center = Offset(w * 0.50f, h * 0.445f)
-    )
-    val stemPath = Path().apply {
-        moveTo(w * 0.468f, h * 0.49f)
-        lineTo(w * 0.448f, h * 0.625f)
-        lineTo(w * 0.552f, h * 0.625f)
-        lineTo(w * 0.532f, h * 0.49f)
-        close()
-    }
-    drawPath(path = stemPath, color = color)
-}
-
-/**
- * Artistic stylized "FSAuth." wordmark usable standalone (Welcome/Lock) or inside FSAuthBrandLockup.
+ * Bold geometric black grotesque "FSAuth" wordmark matching the user's left-hand design.
  */
 @Composable
 fun FSAuthWordmark(
@@ -336,67 +345,34 @@ fun FSAuthWordmark(
     modifier: Modifier = Modifier
 ) {
     val colors = FSAuthTheme.colors
-    val wordmarkBrush = Brush.linearGradient(
-        colors = listOf(colors.wordmarkGradStart, colors.wordmarkGradMid, colors.wordmarkGradEnd)
-    )
-    val dotBrush = Brush.linearGradient(
-        colors = listOf(colors.brandGradStart, colors.brandGradEnd)
-    )
-    val dotSize = (fontSize.value * 0.21f).dp.coerceIn(4.5.dp, 7.dp)
+    val inkColor = if (colors.isDark) Color.White else ObsidianInk
 
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.Bottom
-    ) {
-        Text(
-            text = buildAnnotatedString {
-                withStyle(
-                    SpanStyle(
-                        brush = wordmarkBrush,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = (-0.9).sp
-                    )
-                ) {
-                    append("FS")
-                }
-                withStyle(
-                    SpanStyle(
-                        color = colors.textPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.6).sp
-                    )
-                ) {
-                    append("Auth")
-                }
-            },
-            fontSize = fontSize,
-            fontFamily = FontFamily.SansSerif
-        )
-        Box(
-            modifier = Modifier
-                .padding(start = 2.5.dp, bottom = (fontSize.value * 0.19f).dp)
-                .size(dotSize)
-                .clip(CircleShape)
-                .background(dotBrush)
-        )
-    }
+    Text(
+        text = "FSAuth",
+        fontSize = fontSize,
+        fontWeight = FontWeight.Black,
+        fontFamily = FontFamily.SansSerif,
+        letterSpacing = (-0.6).sp,
+        color = inkColor,
+        modifier = modifier
+    )
 }
 
 /**
- * Artistic top-left lockup: geometric FSAuth emblem + gradient "FS" + crisp "Auth" + luminous dot.
+ * Clean top-left brand lockup: borderless hexagonal padlock "FS" emblem + bold black "FSAuth".
  */
 @Composable
 fun FSAuthBrandLockup(
-    iconSize: Dp = 31.dp,
+    iconSize: Dp = 30.dp,
     fontSize: TextUnit = 21.sp,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        FSAuthBrandIcon(size = iconSize)
+        FSAuthEmblem(height = iconSize)
         FSAuthWordmark(fontSize = fontSize)
     }
 }

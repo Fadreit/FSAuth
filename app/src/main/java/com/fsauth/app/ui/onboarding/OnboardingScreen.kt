@@ -76,7 +76,6 @@ import com.fsauth.app.ui.components.AnimatedFSAuthLogo
 import com.fsauth.app.ui.components.EmbeddedDocumentView
 import com.fsauth.app.ui.components.FSAuthBottomSheet
 import com.fsauth.app.ui.components.FSAuthBrandIcon
-import com.fsauth.app.ui.components.FSAuthWordmark
 import com.fsauth.app.ui.components.FilterCapsuleChip
 import com.fsauth.app.ui.components.HairlineCard
 import com.fsauth.app.ui.components.MicroTagBadge
@@ -250,23 +249,23 @@ private fun WelcomeStage(
     LaunchedEffect(Unit) {
         val spec = tween<Float>(durationMillis = 460, easing = SmoothDecelerateEasing)
         launch {
-            delay(180L)
+            delay(540L)
             titleProgress.animateTo(1f, spec)
         }
         launch {
-            delay(280L)
+            delay(650L)
             feature1Progress.animateTo(1f, spec)
         }
         launch {
-            delay(360L)
+            delay(730L)
             feature2Progress.animateTo(1f, spec)
         }
         launch {
-            delay(440L)
+            delay(810L)
             feature3Progress.animateTo(1f, spec)
         }
         launch {
-            delay(520L)
+            delay(890L)
             ctaProgress.animateTo(1f, spec)
         }
     }
@@ -277,32 +276,27 @@ private fun WelcomeStage(
             .padding(horizontal = 24.dp, vertical = 22.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Upper Hero: Animated Emblem + Wordmark + Calm Tagline
+        // Upper Hero: Borderless Choreographed Padlock-FS Brand Logo + Calm Tagline
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(top = 36.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            AnimatedFSAuthLogo(size = 86.dp, cornerRadius = 25.dp)
+            AnimatedFSAuthLogo(emblemHeight = 96.dp, wordmarkSize = 32.sp)
 
-            Column(
+            Text(
+                text = "简单、安全的本地凭证管理",
+                fontSize = 14.5.sp,
+                color = colors.textSecondary,
+                textAlign = TextAlign.Center,
                 modifier = Modifier.graphicsLayer {
                     val p = titleProgress.value
                     alpha = p
                     translationY = (1f - p) * titleOffsetPx
-                },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FSAuthWordmark(fontSize = 31.sp)
-                Text(
-                    text = "简单、安全的本地凭证管理",
-                    fontSize = 14.5.sp,
-                    color = colors.textSecondary,
-                    textAlign = TextAlign.Center
-                )
-            }
+                }
+            )
         }
 
         // Middle Highlight List (3 crisp, minimalist rows with fixed layout & GPU-only entrance)

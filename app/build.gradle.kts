@@ -24,8 +24,8 @@ android {
         applicationId = "com.fsauth.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 103
-        versionName = "1.0.3"
+        versionCode = 104
+        versionName = "1.0.4"
 
         vectorDrawables {
             useSupportLibrary = true

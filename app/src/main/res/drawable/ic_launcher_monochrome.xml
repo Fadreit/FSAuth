@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Android 13+ Material You Monochrome Launcher Glyph -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M36.3,44.0 V33.0 A10.5,10.5 0 0,1 46.8,22.5 H61.2 A10.5,10.5 0 0,1 71.7,33.0 V44.0 L65.4,40.2 V33.0 A4.2,4.2 0 0,0 61.2,28.8 H46.8 A4.2,4.2 0 0,0 42.6,33.0 V40.2 Z" />
+
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M54.0,36.3 L78.6,51.2 V61.4 L72.0,57.4 V54.9 L57.3,46.0 V53.9 L78.6,66.8 V74.2 L54.0,85.5 L39.0,78.6 V71.3 L54.0,78.2 L70.95,69.85 L50.7,57.6 V46.0 L36.0,54.9 V64.0 L48.0,56.7 V64.2 L36.0,71.5 V77.2 L29.4,74.2 V51.2 Z" />
+
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M51.7,65.3 H56.3 A0.8,0.8 0 0,1 57.1,66.1 V70.7 A0.8,0.8 0 0,1 56.3,71.5 H51.7 A0.8,0.8 0 0,1 50.9,70.7 V66.1 A0.8,0.8 0 0,1 51.7,65.3 Z" />
+</vector>
