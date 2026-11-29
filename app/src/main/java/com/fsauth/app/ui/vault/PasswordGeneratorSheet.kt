@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
@@ -38,14 +40,21 @@ import com.fsauth.app.ui.theme.FSAuthTheme
 fun PasswordGeneratorSheet(
     config: PasswordGenConfig,
     preview: String,
+    confirmButtonText: String = "复制密码",
     onUpdateConfig: ((PasswordGenConfig) -> PasswordGenConfig) -> Unit,
     onRegenerate: () -> Unit,
-    onCopyAndClose: (String) -> Unit,
+    onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = FSAuthTheme.colors
 
     FSAuthBottomSheet(title = "密码生成器", onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
         // Mode Switcher
         Row(
             modifier = Modifier
@@ -199,13 +208,14 @@ fun PasswordGeneratorSheet(
                 Text("重新生成", color = colors.textPrimary)
             }
             Button(
-                onClick = { onCopyAndClose(preview) },
+                onClick = { onConfirm(preview) },
                 modifier = Modifier.weight(2f),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
             ) {
-                Text("复制密码", fontWeight = FontWeight.SemiBold)
+                Text(confirmButtonText, fontWeight = FontWeight.SemiBold)
             }
+        }
         }
     }
 }

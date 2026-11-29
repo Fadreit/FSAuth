@@ -461,10 +461,16 @@ class FSAuthViewModel @Inject constructor(
 
     fun openSheet(sheet: ActiveSheet) {
         _uiState.update {
+            val refreshedPreview = if (sheet is ActiveSheet.Create || sheet is ActiveSheet.Generator) {
+                PasswordGenerator.generate(it.genConfig)
+            } else {
+                it.genPreview
+            }
             it.copy(
                 activeSheet = sheet,
                 fabExpanded = false,
                 transferError = null,
+                genPreview = refreshedPreview,
                 importPreview = if (sheet is ActiveSheet.ImportExport) it.importPreview else null
             )
         }

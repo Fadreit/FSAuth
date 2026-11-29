@@ -249,7 +249,11 @@ fun FSAuthApp(
             is ActiveSheet.Create -> VaultEditSheet(
                 initialType = sheet.initialType,
                 initialGeneratedPassword = state.genPreview,
+                genConfig = state.genConfig,
+                genPreview = state.genPreview,
                 prefillTotpSecret = sheet.prefillTotp,
+                onUpdateGeneratorConfig = viewModel::updateGeneratorConfig,
+                onRegeneratePassword = viewModel::regeneratePassword,
                 onBeforeOpenGallery = viewModel::prepareForExternalPicker,
                 onDismiss = viewModel::closeSheet,
                 onSave = viewModel::saveVaultItem
@@ -261,7 +265,11 @@ fun FSAuthApp(
                     VaultEditSheet(
                         initialType = item.type,
                         initialGeneratedPassword = state.genPreview,
+                        genConfig = state.genConfig,
+                        genPreview = state.genPreview,
                         editingItem = item,
+                        onUpdateGeneratorConfig = viewModel::updateGeneratorConfig,
+                        onRegeneratePassword = viewModel::regeneratePassword,
                         onBeforeOpenGallery = viewModel::prepareForExternalPicker,
                         onDismiss = viewModel::closeSheet,
                         onSave = viewModel::saveVaultItem
@@ -274,7 +282,7 @@ fun FSAuthApp(
                 preview = state.genPreview,
                 onUpdateConfig = viewModel::updateGeneratorConfig,
                 onRegenerate = viewModel::regeneratePassword,
-                onCopyAndClose = { pw ->
+                onConfirm = { pw ->
                     viewModel.copySensitive("密码", pw, isTotp = false)
                     viewModel.closeSheet()
                 },

@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -46,7 +47,6 @@ import com.fsauth.app.data.transfer.FormTotpQrResult
 import com.fsauth.app.domain.model.VaultItem
 import com.fsauth.app.domain.model.VaultItemType
 import com.fsauth.app.domain.util.PasswordGenConfig
-import com.fsauth.app.domain.util.PasswordGenerator
 import com.fsauth.app.service.OfflineQrDecoder
 import com.fsauth.app.ui.authenticator.QrScanSheet
 import com.fsauth.app.ui.components.BrandIconBadge
@@ -62,8 +62,12 @@ import kotlinx.coroutines.withContext
 fun VaultEditSheet(
     initialType: VaultItemType,
     initialGeneratedPassword: String,
+    genConfig: PasswordGenConfig,
+    genPreview: String,
     editingItem: VaultItem? = null,
     prefillTotpSecret: String = "",
+    onUpdateGeneratorConfig: ((PasswordGenConfig) -> PasswordGenConfig) -> Unit,
+    onRegeneratePassword: () -> Unit,
     onBeforeOpenGallery: () -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (VaultItemDraft) -> Unit
@@ -95,6 +99,7 @@ fun VaultEditSheet(
     var formError by remember(editingItem?.id) { mutableStateOf<String?>(null) }
 
     var showIconPicker by remember { mutableStateOf(false) }
+    var showPasswordGenerator by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
     var qrScanError by remember { mutableStateOf<String?>(null) }
     var qrScanResetKey by remember { mutableIntStateOf(0) }
@@ -307,23 +312,39 @@ fun VaultEditSheet(
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text("密码", fontSize = 12.sp, color = colors.textSecondary, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                text = "随机生成",
-                                fontSize = 12.sp,
-                                color = colors.primary,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.clickable {
-                                    password = PasswordGenerator.generate(PasswordGenConfig())
-                                }
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        onRegeneratePassword()
+                                        showPasswordGenerator = true
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Key,
+                                    contentDescription = null,
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "密码生成器",
+                                    fontSize = 12.sp,
+                                    color = colors.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                         OutlinedTextField(
                             value = password,
                             onValueChange = { password = it },
-                            placeholder = { Text("请输入密码或点击上方随机生成") },
+                            placeholder = { Text("请输入密码或点击密码生成器") },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -500,6 +521,21 @@ fun VaultEditSheet(
             fallbackTitle = title,
             onSelectBrandKey = { chosen -> customBrandKey = chosen },
             onDismiss = { showIconPicker = false }
+        )
+    }
+
+    if (showPasswordGenerator) {
+        PasswordGeneratorSheet(
+            config = genConfig,
+            preview = genPreview,
+            confirmButtonText = "使用此密码",
+            onUpdateConfig = onUpdateGeneratorConfig,
+            onRegenerate = onRegeneratePassword,
+            onConfirm = { generated ->
+                password = generated
+                showPasswordGenerator = false
+            },
+            onDismiss = { showPasswordGenerator = false }
         )
     }
 
