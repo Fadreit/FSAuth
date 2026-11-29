@@ -1,0 +1,791 @@
+package com.fsauth.app.ui
+
+import android.content.Context
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.fsauth.app.crypto.InvalidMasterPasswordException
+import com.fsauth.app.crypto.MemoryWiper
+import com.fsauth.app.crypto.TotpEngine
+import com.fsauth.app.crypto.VaultSessionManager
+import com.fsauth.app.crypto.VaultSessionState
+import com.fsauth.app.data.local.DataStoreLocalSettingsStore
+import com.fsauth.app.data.local.LocalSettingsStore
+import com.fsauth.app.data.repository.VaultItemDraft
+import com.fsauth.app.data.repository.VaultRepository
+import com.fsauth.app.data.transfer.DuplicateStrategy
+import com.fsauth.app.data.transfer.ImportPreview
+import com.fsauth.app.data.transfer.ImportSourceFormat
+import com.fsauth.app.data.transfer.PlaintextExportFormat
+import com.fsauth.app.data.transfer.TransferManager
+import com.fsauth.app.domain.model.AppThemeMode
+import com.fsauth.app.domain.model.AutoLockOption
+import com.fsauth.app.domain.model.ClipboardClearOption
+import com.fsauth.app.domain.model.SecuritySettings
+import com.fsauth.app.domain.model.VaultItem
+import com.fsauth.app.domain.model.VaultItemType
+import com.fsauth.app.domain.util.PasswordGenConfig
+import com.fsauth.app.domain.util.PasswordGenerator
+import com.fsauth.app.service.ClipboardSecurityManager
+import com.fsauth.app.service.OfflineQrDecoder
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import javax.crypto.Cipher
+import javax.inject.Inject
+
+enum class AppScene {
+    MAIN,
+    ONBOARDING,
+    LOCK
+}
+
+enum class MainTab(val label: String) {
+    VAULT("凭证库"),
+    AUTHENTICATOR("验证器"),
+    SETTINGS("设置")
+}
+
+sealed interface ActiveSheet {
+    data class Detail(val itemId: String) : ActiveSheet
+    data class Create(val initialType: VaultItemType, val prefillTotp: String = "") : ActiveSheet
+    data class Edit(val itemId: String) : ActiveSheet
+    data object Generator : ActiveSheet
+    data class ImportExport(val initialTab: Int = 0) : ActiveSheet
+    data object PlaintextExport : ActiveSheet
+    data object ChangeMasterPassword : ActiveSheet
+    data object Trash : ActiveSheet
+    data object AutofillGuide : ActiveSheet
+    data object QrScan : ActiveSheet
+    data object AutoLockPicker : ActiveSheet
+    data object ClipboardPicker : ActiveSheet
+    data object About : ActiveSheet
+    data object CheckUpdate : ActiveSheet
+}
+
+data class FSAuthUiState(
+    val scene: AppScene = AppScene.ONBOARDING,
+    val activeTab: MainTab = MainTab.VAULT,
+    val settings: SecuritySettings = SecuritySettings(),
+    val vaultItems: List<VaultItem> = emptyList(),
+    val trashItems: List<VaultItem> = emptyList(),
+    val vaultSearchQuery: String = "",
+    val vaultFilterKey: String = "all",
+    val authSearchQuery: String = "",
+    val fabExpanded: Boolean = false,
+    val activeSheet: ActiveSheet? = null,
+    val totpEpochSeconds: Long = System.currentTimeMillis() / 1000L,
+    val totpRemainingSeconds: Int = TotpEngine.remainingSeconds(),
+    val genConfig: PasswordGenConfig = PasswordGenConfig(),
+    val genPreview: String = PasswordGenerator.generate(PasswordGenConfig()),
+    val isAuthBusy: Boolean = false,
+    val isVaultInitialized: Boolean = false,
+    val lockErrorMessage: String? = null,
+    val periodicMasterCheckRequired: Boolean = false,
+    val biometricHardwareEnrolled: Boolean = false,
+    val importPreview: ImportPreview? = null,
+    val transferBusy: Boolean = false,
+    val snackbarMessage: String? = null
+)
+
+@HiltViewModel
+class FSAuthViewModel @Inject constructor(
+    @ApplicationContext private val appContext: Context,
+    private val sessionManager: VaultSessionManager,
+    private val repository: VaultRepository,
+    private val settingsStore: LocalSettingsStore,
+    private val transferManager: TransferManager,
+    private val clipboardSecurityManager: ClipboardSecurityManager
+) : ViewModel() {
+
+    private val initialScene = when (sessionManager.sessionState.value) {
+        VaultSessionState.UNINITIALIZED -> AppScene.ONBOARDING
+        VaultSessionState.LOCKED -> AppScene.LOCK
+        VaultSessionState.UNLOCKED -> AppScene.MAIN
+    }
+
+    private val _uiState = MutableStateFlow(
+        FSAuthUiState(
+            scene = initialScene,
+            isVaultInitialized = sessionManager.isVaultInitialized(),
+            biometricHardwareEnrolled = sessionManager.hasBiometricEnrolled()
+        )
+    )
+    val uiState: StateFlow<FSAuthUiState> = _uiState.asStateFlow()
+
+    init {
+        // 1. Observe persisted DataStore settings
+        viewModelScope.launch {
+            settingsStore.settingsFlow.collect { loadedSettings ->
+                _uiState.update { it.copy(settings = loadedSettings) }
+                refreshPeriodicCheckFlag(loadedSettings)
+            }
+        }
+
+        // 2. Observe VaultSessionManager lock/unlock transitions (including auto-lock & screen-off)
+        viewModelScope.launch {
+            sessionManager.sessionState.collect { sessionState ->
+                when (sessionState) {
+                    VaultSessionState.UNINITIALIZED -> {
+                        _uiState.update {
+                            it.copy(
+                                scene = AppScene.ONBOARDING,
+                                vaultItems = emptyList(),
+                                trashItems = emptyList(),
+                                importPreview = null,
+                                activeSheet = null
+                            )
+                        }
+                    }
+                    VaultSessionState.LOCKED -> {
+                        // Immediately wipe plaintext lists from ViewModel memory upon lock
+                        _uiState.update {
+                            it.copy(
+                                scene = AppScene.LOCK,
+                                vaultItems = emptyList(),
+                                trashItems = emptyList(),
+                                importPreview = null,
+                                fabExpanded = false,
+                                activeSheet = null,
+                                biometricHardwareEnrolled = sessionManager.hasBiometricEnrolled()
+                            )
+                        }
+                        refreshPeriodicCheckFlag(_uiState.value.settings)
+                    }
+                    VaultSessionState.UNLOCKED -> {
+                        val onboardingDone = settingsStore.isOnboardingCompleted()
+                        _uiState.update {
+                            it.copy(
+                                scene = if (onboardingDone) AppScene.MAIN else AppScene.ONBOARDING,
+                                isVaultInitialized = true,
+                                lockErrorMessage = null,
+                                periodicMasterCheckRequired = false,
+                                biometricHardwareEnrolled = sessionManager.hasBiometricEnrolled()
+                            )
+                        }
+                        loadUnlockedVaultData()
+                    }
+                }
+            }
+        }
+
+        // 3. Real-time 1s TOTP countdown ticker
+        viewModelScope.launch {
+            while (isActive) {
+                delay(1000L)
+                val now = System.currentTimeMillis() / 1000L
+                _uiState.update { state ->
+                    state.copy(
+                        totpEpochSeconds = now,
+                        totpRemainingSeconds = TotpEngine.remainingSeconds(now)
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshPeriodicCheckFlag(settings: SecuritySettings) {
+        val checkState = settingsStore.getPeriodicMasterCheckState()
+        val bootCount = DataStoreLocalSettingsStore.currentDeviceBootCount(appContext)
+        val required = DataStoreLocalSettingsStore.shouldRequireMasterPasswordCheck(
+            settings = settings,
+            checkState = checkState,
+            nowMillis = System.currentTimeMillis(),
+            currentBootCount = bootCount
+        )
+        _uiState.update {
+            it.copy(
+                periodicMasterCheckRequired = required,
+                lockErrorMessage = if (required && it.scene == AppScene.LOCK && it.lockErrorMessage == null) {
+                    "为防止遗忘，请重新输入主密码进行确认"
+                } else {
+                    it.lockErrorMessage
+                }
+            )
+        }
+    }
+
+    private fun loadUnlockedVaultData() {
+        viewModelScope.launch {
+            runCatching {
+                repository.purgeExpiredTrash()
+                repository.refreshSearchIndex()
+                val active = repository.getActiveItems()
+                val trash = repository.getTrashItems()
+                active to trash
+            }.onSuccess { (active, trash) ->
+                _uiState.update {
+                    it.copy(vaultItems = active, trashItems = trash)
+                }
+            }
+        }
+    }
+
+    // ---- Onboarding & Authentication ----
+
+    fun initializeVaultWithMasterPassword(
+        rawPassword: String,
+        onInitialized: () -> Unit
+    ) {
+        if (rawPassword.length < 8) {
+            showMessage("主密码至少需要 8 位字符")
+            return
+        }
+        _uiState.update { it.copy(isAuthBusy = true) }
+        viewModelScope.launch {
+            val chars = rawPassword.toCharArray()
+            val result = withContext(Dispatchers.Default) {
+                runCatching {
+                    sessionManager.initializeAndUnlock(chars)
+                }.also {
+                    MemoryWiper.wipe(chars)
+                }
+            }
+            _uiState.update { it.copy(isAuthBusy = false) }
+            result.onSuccess {
+                val bootCount = DataStoreLocalSettingsStore.currentDeviceBootCount(appContext)
+                settingsStore.recordMasterPasswordVerified(System.currentTimeMillis(), bootCount)
+                onInitialized()
+            }.onFailure { err ->
+                showMessage("初始化加密库失败：${err.message.orEmpty()}")
+            }
+        }
+    }
+
+    fun finishOnboarding(openImportAfter: Boolean = false) {
+        viewModelScope.launch {
+            settingsStore.setOnboardingCompleted(true)
+            _uiState.update {
+                it.copy(
+                    scene = if (sessionManager.isUnlocked) AppScene.MAIN else AppScene.LOCK,
+                    activeSheet = if (openImportAfter && sessionManager.isUnlocked) {
+                        ActiveSheet.ImportExport(initialTab = 1)
+                    } else {
+                        null
+                    }
+                )
+            }
+            if (sessionManager.isUnlocked) {
+                loadUnlockedVaultData()
+            }
+        }
+    }
+
+    fun unlockWithMasterPassword(rawPassword: String) {
+        if (rawPassword.isEmpty()) {
+            _uiState.update { it.copy(lockErrorMessage = "请输入主密码") }
+            return
+        }
+        _uiState.update { it.copy(isAuthBusy = true, lockErrorMessage = null) }
+        viewModelScope.launch {
+            val chars = rawPassword.toCharArray()
+            val result = withContext(Dispatchers.Default) {
+                runCatching {
+                    sessionManager.unlockWithMasterPassword(chars)
+                }.also {
+                    MemoryWiper.wipe(chars)
+                }
+            }
+            _uiState.update { it.copy(isAuthBusy = false) }
+            result.onSuccess {
+                val bootCount = DataStoreLocalSettingsStore.currentDeviceBootCount(appContext)
+                settingsStore.recordMasterPasswordVerified(System.currentTimeMillis(), bootCount)
+                settingsStore.setOnboardingCompleted(true)
+            }.onFailure { err ->
+                val message = if (err is InvalidMasterPasswordException) {
+                    "主密码错误，请重新输入"
+                } else {
+                    "解锁失败：${err.message.orEmpty()}"
+                }
+                _uiState.update { it.copy(lockErrorMessage = message) }
+            }
+        }
+    }
+
+    fun prepareBiometricUnlockCipher(): Cipher = sessionManager.prepareBiometricUnlockCipher()
+
+    fun unlockWithBiometric(authenticatedCipher: Cipher) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                runCatching { sessionManager.unlockWithBiometric(authenticatedCipher) }
+            }
+            result.onSuccess {
+                settingsStore.setOnboardingCompleted(true)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(lockErrorMessage = err.message ?: "生物识别解锁失败，请使用主密码")
+                }
+            }
+        }
+    }
+
+    fun onBiometricKeyInvalidated(reason: String) {
+        viewModelScope.launch {
+            val updated = _uiState.value.settings.copy(
+                biometricEnabled = false,
+                periodicMasterCheck = false
+            )
+            settingsStore.save(updated)
+            _uiState.update {
+                it.copy(
+                    biometricHardwareEnrolled = false,
+                    lockErrorMessage = reason
+                )
+            }
+        }
+    }
+
+    fun prepareBiometricEnrollCipher(): Cipher = sessionManager.prepareBiometricEnrollCipher()
+
+    fun completeBiometricEnroll(authenticatedCipher: Cipher) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                runCatching { sessionManager.finishBiometricEnroll(authenticatedCipher) }
+            }
+            result.onSuccess {
+                val updated = _uiState.value.settings.copy(biometricEnabled = true)
+                settingsStore.save(updated)
+                _uiState.update { it.copy(biometricHardwareEnrolled = true) }
+                showMessage("已开启生物识别解锁")
+            }.onFailure { err ->
+                showMessage("开启生物识别失败：${err.message.orEmpty()}")
+            }
+        }
+    }
+
+    fun disableBiometric() {
+        viewModelScope.launch {
+            sessionManager.disableBiometric()
+            val updated = _uiState.value.settings.copy(
+                biometricEnabled = false,
+                periodicMasterCheck = false
+            )
+            settingsStore.save(updated)
+            _uiState.update { it.copy(biometricHardwareEnrolled = false) }
+            showMessage("已关闭生物识别解锁")
+        }
+    }
+
+    fun changeMasterPassword(currentRaw: String, newRaw: String) {
+        if (currentRaw.isEmpty()) {
+            showMessage("请输入当前主密码")
+            return
+        }
+        if (newRaw.length < 8) {
+            showMessage("新主密码至少需要 8 位字符")
+            return
+        }
+        _uiState.update { it.copy(isAuthBusy = true) }
+        viewModelScope.launch {
+            val currentChars = currentRaw.toCharArray()
+            val newChars = newRaw.toCharArray()
+            val result = withContext(Dispatchers.Default) {
+                runCatching {
+                    sessionManager.changeMasterPassword(currentChars, newChars)
+                }.also {
+                    MemoryWiper.wipe(currentChars)
+                    MemoryWiper.wipe(newChars)
+                }
+            }
+            _uiState.update { it.copy(isAuthBusy = false) }
+            result.onSuccess {
+                val bootCount = DataStoreLocalSettingsStore.currentDeviceBootCount(appContext)
+                settingsStore.recordMasterPasswordVerified(System.currentTimeMillis(), bootCount)
+                closeSheet()
+                showMessage("主密码已修改")
+            }.onFailure { err ->
+                val msg = if (err is InvalidMasterPasswordException) {
+                    "当前主密码错误"
+                } else {
+                    "修改主密码失败：${err.message.orEmpty()}"
+                }
+                showMessage(msg)
+            }
+        }
+    }
+
+    fun lockVault() {
+        sessionManager.lock()
+    }
+
+    // ---- Navigation & UI state ----
+
+    fun selectTab(tab: MainTab) {
+        _uiState.update { it.copy(activeTab = tab, fabExpanded = false) }
+    }
+
+    fun setFabExpanded(expanded: Boolean) {
+        _uiState.update { it.copy(fabExpanded = expanded) }
+    }
+
+    fun openSheet(sheet: ActiveSheet) {
+        _uiState.update {
+            it.copy(
+                activeSheet = sheet,
+                fabExpanded = false,
+                importPreview = if (sheet is ActiveSheet.ImportExport) it.importPreview else null
+            )
+        }
+    }
+
+    fun closeSheet() {
+        _uiState.update { it.copy(activeSheet = null, importPreview = null) }
+    }
+
+    fun updateVaultSearch(query: String) {
+        _uiState.update { it.copy(vaultSearchQuery = query) }
+    }
+
+    fun updateVaultFilter(filterKey: String) {
+        _uiState.update { it.copy(vaultFilterKey = filterKey) }
+    }
+
+    fun updateAuthSearch(query: String) {
+        _uiState.update { it.copy(authSearchQuery = query) }
+    }
+
+    fun matchesSearch(item: VaultItem, query: String): Boolean =
+        repository.matchesSearch(item, query)
+
+    // ---- Settings Persistence ----
+
+    fun setThemeMode(mode: AppThemeMode) {
+        updateSettings { it.copy(themeMode = mode) }
+    }
+
+    fun togglePeriodicMasterCheck() {
+        val current = _uiState.value.settings
+        if (!current.biometricEnabled) {
+            showMessage("请先开启生物识别解锁")
+            return
+        }
+        updateSettings { it.copy(periodicMasterCheck = !it.periodicMasterCheck) }
+    }
+
+    fun setAutoLock(option: AutoLockOption) {
+        updateSettings { it.copy(autoLockOption = option) }
+        closeSheet()
+        showMessage("自动锁定已设为 ${option.label}")
+    }
+
+    fun toggleFlagSecure() {
+        updateSettings { it.copy(flagSecureEnabled = !it.flagSecureEnabled) }
+    }
+
+    fun setClipboardClear(option: ClipboardClearOption) {
+        updateSettings { it.copy(clipboardClearOption = option) }
+        closeSheet()
+        showMessage("剪贴板清空已设为 ${option.label}")
+    }
+
+    private fun updateSettings(transform: (SecuritySettings) -> SecuritySettings) {
+        val next = transform(_uiState.value.settings)
+        _uiState.update { it.copy(settings = next) }
+        viewModelScope.launch {
+            settingsStore.save(next)
+        }
+    }
+
+    // ---- Sensitive Clipboard ----
+
+    fun copySensitive(label: String, value: String, isTotp: Boolean, totpSecret: String? = null) {
+        val clearOption = _uiState.value.settings.clipboardClearOption
+        if (isTotp && !totpSecret.isNullOrBlank()) {
+            val totpResult = runCatching {
+                TotpEngine.generateCodeForClipboard(totpSecret)
+            }.getOrNull()
+            if (totpResult != null) {
+                clipboardSecurityManager.copySensitive(label, totpResult.rawDigits, clearOption)
+                val toast = when {
+                    totpResult.usedNextCycle -> "验证码即将刷新，已复制下一组验证码"
+                    clearOption.seconds > 0 -> "已复制$label，${clearOption.seconds} 秒后清空"
+                    else -> "已复制$label"
+                }
+                showMessage(toast)
+                return
+            }
+        }
+        val clean = if (isTotp) value.replace(" ", "") else value
+        clipboardSecurityManager.copySensitive(label, clean, clearOption)
+        val toast = if (clearOption.seconds > 0) {
+            "已复制$label，${clearOption.seconds} 秒后清空"
+        } else {
+            "已复制$label"
+        }
+        showMessage(toast)
+    }
+
+    // ---- Vault CRUD (SQLCipher) ----
+
+    fun toggleStar(itemId: String) {
+        viewModelScope.launch {
+            runCatching { repository.toggleStar(itemId) }
+                .onSuccess { loadUnlockedVaultData() }
+        }
+    }
+
+    fun saveVaultItem(draft: VaultItemDraft) {
+        if (draft.totpSecret.isNotBlank() && !TotpEngine.isValidSecretOrUri(draft.totpSecret)) {
+            showMessage("两步验证密钥格式无效，请检查后重试")
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                repository.saveItem(draft)
+            }.onSuccess { saved ->
+                closeSheet()
+                loadUnlockedVaultData()
+                val verb = if (draft.id == null) "已保存" else "已更新"
+                showMessage("$verb「${saved.title}」")
+            }.onFailure { err ->
+                showMessage("保存失败：${err.message.orEmpty()}")
+            }
+        }
+    }
+
+    fun moveToTrash(itemId: String) {
+        viewModelScope.launch {
+            runCatching { repository.moveToTrash(itemId) }
+                .onSuccess {
+                    closeSheet()
+                    loadUnlockedVaultData()
+                    showMessage("已移入回收站（保留 30 天）")
+                }
+        }
+    }
+
+    fun restoreFromTrash(itemId: String) {
+        val title = _uiState.value.trashItems.find { it.id == itemId }?.title.orEmpty()
+        viewModelScope.launch {
+            runCatching { repository.restoreFromTrash(itemId) }
+                .onSuccess {
+                    loadUnlockedVaultData()
+                    showMessage("已还原「$title」")
+                }
+        }
+    }
+
+    fun deletePermanently(itemId: String) {
+        val title = _uiState.value.trashItems.find { it.id == itemId }?.title.orEmpty()
+        viewModelScope.launch {
+            runCatching { repository.deletePermanently(itemId) }
+                .onSuccess {
+                    loadUnlockedVaultData()
+                    showMessage("已永久删除「$title」")
+                }
+        }
+    }
+
+    // ---- Offline QR Scan & Gallery Decode ----
+
+    fun handleQrPayload(rawPayload: String) {
+        val trimmed = rawPayload.trim()
+        if (trimmed.isEmpty()) return
+
+        if (trimmed.startsWith("otpauth-migration://", ignoreCase = true)) {
+            viewModelScope.launch {
+                val previewResult = transferManager.previewGoogleAuthUri(trimmed)
+                previewResult.onSuccess { preview ->
+                    _uiState.update {
+                        it.copy(
+                            importPreview = preview,
+                            activeSheet = ActiveSheet.ImportExport(initialTab = 1)
+                        )
+                    }
+                    showMessage("已识别 Google 验证器迁移码，共 ${preview.totpCount} 项")
+                }.onFailure { err ->
+                    showMessage("解析迁移二维码失败：${err.message.orEmpty()}")
+                }
+            }
+            return
+        }
+
+        if (trimmed.startsWith("otpauth://", ignoreCase = true)) {
+            val parsed = runCatching { TotpEngine.parse(trimmed) }.getOrNull()
+            if (parsed == null) {
+                showMessage("无法识别该验证器二维码")
+                return
+            }
+            val title = parsed.issuer.ifBlank { parsed.accountName.ifBlank { "新建验证器" } }
+            saveVaultItem(
+                VaultItemDraft(
+                    type = VaultItemType.TOTP,
+                    title = title,
+                    username = parsed.accountName,
+                    totpSecret = trimmed,
+                    tags = listOf("验证器")
+                )
+            )
+            return
+        }
+
+        if (TotpEngine.isValidSecretOrUri(trimmed)) {
+            openSheet(ActiveSheet.Create(VaultItemType.TOTP, prefillTotp = trimmed))
+            showMessage("已识别验证器密钥，请补充标题保存")
+        } else {
+            showMessage("未识别到有效的 2FA 验证器二维码")
+        }
+    }
+
+    fun decodeQrFromGalleryUri(uri: Uri) {
+        viewModelScope.launch {
+            val decoded = withContext(Dispatchers.IO) {
+                OfflineQrDecoder.decodeFromUri(appContext, uri)
+            }
+            if (decoded != null) {
+                handleQrPayload(decoded)
+            } else {
+                showMessage("图片中未识别到有效二维码")
+            }
+        }
+    }
+
+    // ---- Backup, Export & Migration (SAF) ----
+
+    fun exportEncryptedBackupToUri(uri: Uri, rawBackupPassword: String) {
+        if (rawBackupPassword.isEmpty()) {
+            showMessage("请输入加密备份密码")
+            return
+        }
+        _uiState.update { it.copy(transferBusy = true) }
+        viewModelScope.launch {
+            val chars = rawBackupPassword.toCharArray()
+            val result = try {
+                val out = appContext.contentResolver.openOutputStream(uri)
+                    ?: return@launch run {
+                        _uiState.update { it.copy(transferBusy = false) }
+                        showMessage("无法写入所选文件位置")
+                    }
+                transferManager.exportEncrypted(out, chars)
+            } finally {
+                MemoryWiper.wipe(chars)
+            }
+            _uiState.update { it.copy(transferBusy = false) }
+            result.onSuccess { count ->
+                closeSheet()
+                showMessage("已导出加密备份（共 $count 条记录）")
+            }.onFailure { err ->
+                showMessage("导出失败：${err.message.orEmpty()}")
+            }
+        }
+    }
+
+    fun exportPlaintextToUri(
+        uri: Uri,
+        format: PlaintextExportFormat,
+        rawMasterPassword: String
+    ) {
+        if (rawMasterPassword.isEmpty()) {
+            showMessage("请先输入主密码进行二次验证")
+            return
+        }
+        _uiState.update { it.copy(transferBusy = true) }
+        viewModelScope.launch {
+            val chars = rawMasterPassword.toCharArray()
+            val result = try {
+                val out = appContext.contentResolver.openOutputStream(uri)
+                    ?: return@launch run {
+                        _uiState.update { it.copy(transferBusy = false) }
+                        showMessage("无法写入所选文件位置")
+                    }
+                transferManager.exportPlaintext(out, format, chars)
+            } finally {
+                MemoryWiper.wipe(chars)
+            }
+            _uiState.update { it.copy(transferBusy = false) }
+            result.onSuccess { count ->
+                closeSheet()
+                showMessage("已导出明文 ${format.extension.uppercase()}（共 $count 条），迁移后请及时删除")
+            }.onFailure { err ->
+                showMessage(err.message ?: "明文导出失败")
+            }
+        }
+    }
+
+    fun previewImportFromUri(
+        uri: Uri,
+        format: ImportSourceFormat,
+        rawBackupPassword: String = ""
+    ) {
+        _uiState.update { it.copy(transferBusy = true) }
+        viewModelScope.launch {
+            val chars = rawBackupPassword.takeIf { it.isNotEmpty() }?.toCharArray()
+            val result = try {
+                val input = appContext.contentResolver.openInputStream(uri)
+                    ?: return@launch run {
+                        _uiState.update { it.copy(transferBusy = false) }
+                        showMessage("无法读取所选文件")
+                    }
+                transferManager.previewImport(format, input, chars)
+            } finally {
+                MemoryWiper.wipe(chars)
+            }
+            _uiState.update { it.copy(transferBusy = false) }
+            result.onSuccess { preview ->
+                _uiState.update { it.copy(importPreview = preview) }
+                if (preview.totalCount == 0) {
+                    showMessage("文件中未解析到可导入的凭证记录")
+                }
+            }.onFailure { err ->
+                showMessage(err.message ?: "解析导入文件失败")
+            }
+        }
+    }
+
+    fun clearImportPreview() {
+        _uiState.update { it.copy(importPreview = null) }
+    }
+
+    fun commitImport(strategy: DuplicateStrategy) {
+        val preview = _uiState.value.importPreview ?: run {
+            showMessage("请先选择要导入的文件")
+            return
+        }
+        _uiState.update { it.copy(transferBusy = true) }
+        viewModelScope.launch {
+            val result = transferManager.commitImport(preview, strategy)
+            _uiState.update { it.copy(transferBusy = false) }
+            result.onSuccess { imported ->
+                closeSheet()
+                loadUnlockedVaultData()
+                showMessage("导入完成，写入 $imported 条记录")
+            }.onFailure { err ->
+                showMessage("导入失败，现有数据未受影响：${err.message.orEmpty()}")
+            }
+        }
+    }
+
+    // ---- Password Generator ----
+
+    fun updateGeneratorConfig(transform: (PasswordGenConfig) -> PasswordGenConfig) {
+        _uiState.update { state ->
+            val updated = transform(state.genConfig)
+            state.copy(
+                genConfig = updated,
+                genPreview = PasswordGenerator.generate(updated)
+            )
+        }
+    }
+
+    fun regeneratePassword() {
+        _uiState.update { state ->
+            state.copy(genPreview = PasswordGenerator.generate(state.genConfig))
+        }
+    }
+
+    fun showMessage(message: String) {
+        _uiState.update { it.copy(snackbarMessage = message) }
+    }
+
+    fun clearMessage() {
+        _uiState.update { it.copy(snackbarMessage = null) }
+    }
+}

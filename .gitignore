@@ -1,0 +1,28 @@
+# Gradle & Android Studio
+.gradle/
+.gradle-home/
+.idea/
+.kotlin/
+build/
+*/build/
+release/
+local.properties
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+*.jks
+*.keystore
+.DS_Store
+Thumbs.db
+
+# Local prototype & internal planning docs
+prototype/
+docs/fsauth.md
+docs/backend-handoff.md
+fsauth.md
