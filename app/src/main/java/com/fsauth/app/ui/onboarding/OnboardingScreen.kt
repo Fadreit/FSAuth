@@ -5,13 +5,13 @@ import android.net.Uri
 import android.provider.Settings
 import android.view.autofill.AutofillManager
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
@@ -57,8 +57,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -80,6 +82,7 @@ import com.fsauth.app.ui.components.HairlineCard
 import com.fsauth.app.ui.components.MicroTagBadge
 import com.fsauth.app.ui.theme.FSAuthTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun OnboardingScreen(
@@ -223,29 +226,49 @@ fun OnboardingScreen(
     }
 }
 
+private val SmoothDecelerateEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
 @Composable
 private fun WelcomeStage(
     onStartSetup: () -> Unit,
     onOpenAgreement: () -> Unit
 ) {
     val colors = FSAuthTheme.colors
-    var showTitle by remember { mutableStateOf(false) }
-    var showFeature1 by remember { mutableStateOf(false) }
-    var showFeature2 by remember { mutableStateOf(false) }
-    var showFeature3 by remember { mutableStateOf(false) }
-    var showCta by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val titleOffsetPx = remember(density) { with(density) { 18.dp.toPx() } }
+    val cardOffsetPx = remember(density) { with(density) { 20.dp.toPx() } }
+    val ctaOffsetPx = remember(density) { with(density) { 22.dp.toPx() } }
+
+    // Pre-compose all elements with fixed layout bounds and animate purely on GPU graphicsLayer
+    // so Arrangement.SpaceBetween never triggers mid-animation relayout jumps.
+    val titleProgress = remember { Animatable(0f) }
+    val feature1Progress = remember { Animatable(0f) }
+    val feature2Progress = remember { Animatable(0f) }
+    val feature3Progress = remember { Animatable(0f) }
+    val ctaProgress = remember { Animatable(0f) }
 
     LaunchedEffect(Unit) {
-        delay(260L)
-        showTitle = true
-        delay(150L)
-        showFeature1 = true
-        delay(100L)
-        showFeature2 = true
-        delay(100L)
-        showFeature3 = true
-        delay(110L)
-        showCta = true
+        val spec = tween<Float>(durationMillis = 460, easing = SmoothDecelerateEasing)
+        launch {
+            delay(180L)
+            titleProgress.animateTo(1f, spec)
+        }
+        launch {
+            delay(280L)
+            feature1Progress.animateTo(1f, spec)
+        }
+        launch {
+            delay(360L)
+            feature2Progress.animateTo(1f, spec)
+        }
+        launch {
+            delay(440L)
+            feature3Progress.animateTo(1f, spec)
+        }
+        launch {
+            delay(520L)
+            ctaProgress.animateTo(1f, spec)
+        }
     }
 
     Column(
@@ -263,35 +286,33 @@ private fun WelcomeStage(
         ) {
             AnimatedFSAuthLogo(size = 86.dp, cornerRadius = 25.dp)
 
-            AnimatedVisibility(
-                visible = showTitle,
-                enter = fadeIn(tween(360)) + slideInVertically(
-                    animationSpec = tween(400, easing = FastOutSlowInEasing),
-                    initialOffsetY = { 24 }
-                )
+            Column(
+                modifier = Modifier.graphicsLayer {
+                    val p = titleProgress.value
+                    alpha = p
+                    translationY = (1f - p) * titleOffsetPx
+                },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FSAuthWordmark(fontSize = 31.sp)
-                    Text(
-                        text = "简单、安全的本地凭证管理",
-                        fontSize = 14.5.sp,
-                        color = colors.textSecondary,
-                        textAlign = TextAlign.Center
-                    )
-                }
+                FSAuthWordmark(fontSize = 31.sp)
+                Text(
+                    text = "简单、安全的本地凭证管理",
+                    fontSize = 14.5.sp,
+                    color = colors.textSecondary,
+                    textAlign = TextAlign.Center
+                )
             }
         }
 
-        // Middle Highlight List (3 crisp, minimalist rows)
+        // Middle Highlight List (3 crisp, minimalist rows with fixed layout & GPU-only entrance)
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             WelcomeHighlightRow(
-                visible = showFeature1,
+                progressProvider = { feature1Progress.value },
+                slideOffsetPx = cardOffsetPx,
                 icon = Icons.Rounded.Key,
                 iconBg = colors.tintIndigoBg,
                 iconFg = colors.tintIndigoFg,
@@ -299,7 +320,8 @@ private fun WelcomeStage(
                 subtitle = "统一保存账号密码、两步验证与安全笔记"
             )
             WelcomeHighlightRow(
-                visible = showFeature2,
+                progressProvider = { feature2Progress.value },
+                slideOffsetPx = cardOffsetPx,
                 icon = Icons.Rounded.Shield,
                 iconBg = colors.tintEmeraldBg,
                 iconFg = colors.tintEmeraldFg,
@@ -307,7 +329,8 @@ private fun WelcomeStage(
                 subtitle = "不申请网络权限，本地加密保护隐私"
             )
             WelcomeHighlightRow(
-                visible = showFeature3,
+                progressProvider = { feature3Progress.value },
+                slideOffsetPx = cardOffsetPx,
                 icon = Icons.Rounded.Bolt,
                 iconBg = colors.tintSkyBg,
                 iconFg = colors.tintSkyFg,
@@ -317,66 +340,65 @@ private fun WelcomeStage(
         }
 
         // Bottom CTA + Quiet Agreement Link
-        AnimatedVisibility(
-            visible = showCta,
-            enter = fadeIn(tween(340)) + slideInVertically(
-                animationSpec = tween(380, easing = FastOutSlowInEasing),
-                initialOffsetY = { 28 }
-            )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    val p = ctaProgress.value
+                    alpha = p
+                    translationY = (1f - p) * ctaOffsetPx
+                },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            Button(
+                onClick = onStartSetup,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.primary,
+                    contentColor = colors.onPrimary
+                )
             ) {
-                Button(
-                    onClick = onStartSetup,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.primary,
-                        contentColor = colors.onPrimary
-                    )
-                ) {
-                    Text(
-                        text = "开始设置我的FSAuth",
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.2.sp
-                    )
-                }
-
                 Text(
-                    text = buildAnnotatedString {
-                        withStyle(SpanStyle(color = colors.textTertiary)) {
-                            append("继续即表示同意")
-                        }
-                        withStyle(
-                            SpanStyle(
-                                color = colors.primary,
-                                fontWeight = FontWeight.Medium
-                            )
-                        ) {
-                            append("《用户协议与隐私声明》")
-                        }
-                    },
-                    fontSize = 11.5.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onOpenAgreement)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                    text = "开始设置我的FSAuth",
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.2.sp
                 )
             }
+
+            Text(
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(color = colors.textTertiary)) {
+                        append("继续即表示同意")
+                    }
+                    withStyle(
+                        SpanStyle(
+                            color = colors.primary,
+                            fontWeight = FontWeight.Medium
+                        )
+                    ) {
+                        append("《用户协议与隐私声明》")
+                    }
+                },
+                fontSize = 11.5.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onOpenAgreement)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
         }
     }
 }
 
 @Composable
 private fun WelcomeHighlightRow(
-    visible: Boolean,
+    progressProvider: () -> Float,
+    slideOffsetPx: Float,
     icon: ImageVector,
     iconBg: Color,
     iconFg: Color,
@@ -384,48 +406,47 @@ private fun WelcomeHighlightRow(
     subtitle: String
 ) {
     val colors = FSAuthTheme.colors
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(tween(320)) + slideInVertically(
-            animationSpec = tween(360, easing = FastOutSlowInEasing),
-            initialOffsetY = { 26 }
-        )
+    HairlineCard(
+        cornerRadius = 15.dp,
+        modifier = Modifier.graphicsLayer {
+            val p = progressProvider()
+            alpha = p
+            translationY = (1f - p) * slideOffsetPx
+        }
     ) {
-        HairlineCard(cornerRadius = 15.dp) {
-            Row(
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(13.dp)
+        ) {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 13.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(13.dp)
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(iconBg),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(iconBg),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = iconFg,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = title,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.textPrimary
-                    )
-                    Text(
-                        text = subtitle,
-                        fontSize = 12.sp,
-                        color = colors.textSecondary
-                    )
-                }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconFg,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    color = colors.textSecondary
+                )
             }
         }
     }

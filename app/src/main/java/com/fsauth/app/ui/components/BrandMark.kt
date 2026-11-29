@@ -21,7 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -162,7 +161,7 @@ fun AnimatedFSAuthLogo(
     }
 
     val infiniteTransition = rememberInfiniteTransition(label = "welcome_logo_halo")
-    val haloScale by infiniteTransition.animateFloat(
+    val haloScaleState = infiniteTransition.animateFloat(
         initialValue = 0.94f,
         targetValue = 1.09f,
         animationSpec = infiniteRepeatable(
@@ -171,7 +170,7 @@ fun AnimatedFSAuthLogo(
         ),
         label = "halo_scale"
     )
-    val haloAlpha by infiniteTransition.animateFloat(
+    val haloAlphaState = infiniteTransition.animateFloat(
         initialValue = 0.14f,
         targetValue = 0.28f,
         animationSpec = infiniteRepeatable(
@@ -181,28 +180,38 @@ fun AnimatedFSAuthLogo(
         label = "halo_alpha"
     )
 
-    val bgBrush = Brush.linearGradient(
-        colors = listOf(colors.brandGradStart, colors.brandGradMid, colors.brandGradEnd)
-    )
-    val haloBrush = Brush.radialGradient(
-        colors = listOf(
-            colors.brandGradMid.copy(alpha = haloAlpha * badgeAlpha.value),
-            colors.brandGradEnd.copy(alpha = haloAlpha * 0.45f * badgeAlpha.value),
-            Color.Transparent
+    val bgBrush = remember(colors.brandGradStart, colors.brandGradMid, colors.brandGradEnd) {
+        Brush.linearGradient(
+            colors = listOf(colors.brandGradStart, colors.brandGradMid, colors.brandGradEnd)
         )
-    )
+    }
+    // Static radial brush; dynamic breathing alpha & scale stay strictly on GPU graphicsLayer
+    // so AnimatedFSAuthLogo never recomposes on every animation frame.
+    val haloBrush = remember(colors.brandGradMid, colors.brandGradEnd) {
+        Brush.radialGradient(
+            colors = listOf(
+                colors.brandGradMid,
+                colors.brandGradEnd.copy(alpha = 0.45f),
+                Color.Transparent
+            )
+        )
+    }
+    val pathMeasure = remember { PathMeasure() }
+    val animatedShieldPath = remember { Path() }
 
     Box(
         modifier = modifier.size(size * 1.65f),
         contentAlignment = Alignment.Center
     ) {
-        // Ambient breathing halo
+        // Ambient breathing halo (draw/layer phase only)
         Box(
             modifier = Modifier
                 .size(size * 1.62f)
                 .graphicsLayer {
-                    scaleX = haloScale
-                    scaleY = haloScale
+                    val s = haloScaleState.value
+                    scaleX = s
+                    scaleY = s
+                    alpha = haloAlphaState.value * badgeAlpha.value
                 }
                 .clip(CircleShape)
                 .background(haloBrush)
@@ -248,17 +257,16 @@ fun AnimatedFSAuthLogo(
             }
 
             if (shieldDrawProgress.value > 0f) {
-                val measure = PathMeasure()
-                measure.setPath(shieldPath, false)
-                val animatedPath = Path()
-                measure.getSegment(
+                pathMeasure.setPath(shieldPath, false)
+                animatedShieldPath.reset()
+                pathMeasure.getSegment(
                     startDistance = 0f,
-                    stopDistance = measure.length * shieldDrawProgress.value,
-                    destination = animatedPath,
+                    stopDistance = pathMeasure.length * shieldDrawProgress.value,
+                    destination = animatedShieldPath,
                     startWithMoveTo = true
                 )
                 drawPath(
-                    path = animatedPath,
+                    path = animatedShieldPath,
                     color = Color.White.copy(alpha = 0.96f),
                     style = Stroke(
                         width = w * 0.046f,
