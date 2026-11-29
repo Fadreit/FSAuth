@@ -250,6 +250,7 @@ fun FSAuthApp(
                 initialType = sheet.initialType,
                 initialGeneratedPassword = state.genPreview,
                 prefillTotpSecret = sheet.prefillTotp,
+                onBeforeOpenGallery = viewModel::prepareForExternalPicker,
                 onDismiss = viewModel::closeSheet,
                 onSave = viewModel::saveVaultItem
             )
@@ -261,6 +262,7 @@ fun FSAuthApp(
                         initialType = item.type,
                         initialGeneratedPassword = state.genPreview,
                         editingItem = item,
+                        onBeforeOpenGallery = viewModel::prepareForExternalPicker,
                         onDismiss = viewModel::closeSheet,
                         onSave = viewModel::saveVaultItem
                     )
