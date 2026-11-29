@@ -11,10 +11,11 @@ data class ParsedAutofillStructure(
     val usernameIds: List<AutofillId>,
     val passwordIds: List<AutofillId>,
     val extractedUsername: String,
-    val extractedPassword: String
+    val extractedPassword: String,
+    val isPaymentOrPinScreen: Boolean = false
 ) {
     val hasFillableFields: Boolean
-        get() = usernameIds.isNotEmpty() || passwordIds.isNotEmpty()
+        get() = !isPaymentOrPinScreen && (usernameIds.isNotEmpty() || passwordIds.isNotEmpty())
 
     val allTargetIds: List<AutofillId>
         get() = (usernameIds + passwordIds).distinct()
@@ -22,23 +23,40 @@ data class ParsedAutofillStructure(
 
 /**
  * Traverses Android [AssistStructure] nodes to locate username/email and password fields
- * plus the target app packageName or browser webDomain.
+ * plus the target app packageName or browser webDomain, while filtering out payment/PIN screens
+ * via [AutofillPaymentGuard].
  */
 object AutofillStructureParser {
 
-    private val USERNAME_KEYWORDS = listOf("user", "email", "mail", "login", "account", "phone", "mobile", "账号", "手机", "邮箱")
-    private val PASSWORD_KEYWORDS = listOf("pass", "pwd", "secret", "pin", "密码", "口令")
+    private val USERNAME_KEYWORDS = listOf(
+        "user", "email", "mail", "login", "account", "phone", "mobile", "账号", "手机", "邮箱"
+    )
+    // Intentionally excludes bare "pin" to avoid matching 6-digit payment/bank/lockscreen PIN inputs.
+    private val PASSWORD_KEYWORDS = listOf("pass", "pwd", "secret", "密码", "口令")
+
+    private const val MAX_CONTEXT_TEXTS = 80
+    private const val MAX_CONTEXT_TEXT_LEN = 80
 
     fun parse(structure: AssistStructure, selfPackageName: String): ParsedAutofillStructure {
         val usernameIds = ArrayList<AutofillId>()
         val passwordIds = ArrayList<AutofillId>()
+        val screenTexts = ArrayList<String>(32)
+        val passwordFieldHints = ArrayList<String>(8)
+        val passwordAutofillHints = ArrayList<String>(8)
+        var numericPasswordCount = 0
+        var shortPinPasswordCount = 0
         var webDomain: String? = null
         var packageName: String? = structure.activityComponent?.packageName
+        val activityClassName: String? = structure.activityComponent?.className
         var extractedUsername = ""
         var extractedPassword = ""
 
         for (w in 0 until structure.windowNodeCount) {
-            val root = structure.getWindowNodeAt(w).rootViewNode ?: continue
+            val windowNode = structure.getWindowNodeAt(w)
+            windowNode.title?.toString()?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_CONTEXT_TEXT_LEN }?.let {
+                if (screenTexts.size < MAX_CONTEXT_TEXTS) screenTexts.add(it)
+            }
+            val root = windowNode.rootViewNode ?: continue
             traverse(root) { node ->
                 if (webDomain == null && !node.webDomain.isNullOrBlank()) {
                     webDomain = node.webDomain
@@ -46,8 +64,13 @@ object AutofillStructureParser {
                 if (packageName.isNullOrBlank() && !node.idPackage.isNullOrBlank()) {
                     packageName = node.idPackage
                 }
-                val autofillId = node.autofillId ?: return@traverse
 
+                // Collect visible non-password labels/titles/hints for payment/PIN context guard
+                if (screenTexts.size < MAX_CONTEXT_TEXTS) {
+                    collectScreenContext(node, screenTexts)
+                }
+
+                val autofillId = node.autofillId ?: return@traverse
                 val fieldKind = classifyNode(node)
                 val currentText = node.autofillValue?.takeIf { it.isText }?.textValue?.toString()
                     ?: node.text?.toString()
@@ -59,6 +82,10 @@ object AutofillStructureParser {
                         if (extractedPassword.isEmpty() && currentText.isNotEmpty()) {
                             extractedPassword = currentText
                         }
+                        node.autofillHints?.forEach { passwordAutofillHints.add(it) }
+                        buildNodeMeta(node).takeIf { it.isNotEmpty() }?.let { passwordFieldHints.add(it) }
+                        if (isNumericPasswordNode(node)) numericPasswordCount++
+                        if (isShortPinLengthNode(node)) shortPinPasswordCount++
                     }
                     FieldKind.USERNAME -> {
                         usernameIds.add(autofillId)
@@ -79,17 +106,52 @@ object AutofillStructureParser {
                 usernameIds = emptyList(),
                 passwordIds = emptyList(),
                 extractedUsername = "",
-                extractedPassword = ""
+                extractedPassword = "",
+                isPaymentOrPinScreen = false
+            )
+        }
+
+        val distinctUserIds = usernameIds.distinct()
+        val distinctPassIds = passwordIds.distinct()
+
+        val paymentOrPin = if (distinctPassIds.isNotEmpty() || distinctUserIds.isNotEmpty()) {
+            AutofillPaymentGuard.shouldIgnoreScreen(
+                AutofillScreenContext(
+                    packageName = packageName,
+                    activityClassName = activityClassName,
+                    webDomain = webDomain,
+                    screenTexts = screenTexts,
+                    passwordFieldHints = passwordFieldHints,
+                    passwordAutofillHints = passwordAutofillHints,
+                    hasUsernameField = distinctUserIds.isNotEmpty(),
+                    allPasswordFieldsNumericOnly = distinctPassIds.isNotEmpty() && numericPasswordCount == passwordIds.size,
+                    allPasswordFieldsShortPin = distinctPassIds.isNotEmpty() && shortPinPasswordCount == passwordIds.size
+                )
+            )
+        } else {
+            false
+        }
+
+        if (paymentOrPin) {
+            return ParsedAutofillStructure(
+                packageName = packageName,
+                webDomain = webDomain,
+                usernameIds = emptyList(),
+                passwordIds = emptyList(),
+                extractedUsername = "",
+                extractedPassword = "",
+                isPaymentOrPinScreen = true
             )
         }
 
         return ParsedAutofillStructure(
             packageName = packageName,
             webDomain = webDomain,
-            usernameIds = usernameIds.distinct(),
-            passwordIds = passwordIds.distinct(),
+            usernameIds = distinctUserIds,
+            passwordIds = distinctPassIds,
             extractedUsername = extractedUsername,
-            extractedPassword = extractedPassword
+            extractedPassword = extractedPassword,
+            isPaymentOrPinScreen = false
         )
     }
 
@@ -100,6 +162,65 @@ object AutofillStructureParser {
         }
     }
 
+    private fun collectScreenContext(node: AssistStructure.ViewNode, out: MutableList<String>) {
+        // Avoid capturing arbitrary user-entered text in editable inputs; read static labels, hints, descriptions, ids
+        val isEditable = node.autofillType == View.AUTOFILL_TYPE_TEXT && node.inputType != InputType.TYPE_NULL
+        if (!isEditable) {
+            node.text?.toString()?.trim()?.takeIf { it.length in 2..MAX_CONTEXT_TEXT_LEN }?.let {
+                if (out.size < MAX_CONTEXT_TEXTS) out.add(it)
+            }
+        }
+        node.hint?.trim()?.takeIf { it.length in 2..MAX_CONTEXT_TEXT_LEN }?.let {
+            if (out.size < MAX_CONTEXT_TEXTS) out.add(it)
+        }
+        node.contentDescription?.toString()?.trim()?.takeIf { it.length in 2..MAX_CONTEXT_TEXT_LEN }?.let {
+            if (out.size < MAX_CONTEXT_TEXTS) out.add(it)
+        }
+        node.idEntry?.trim()?.takeIf { it.length in 3..MAX_CONTEXT_TEXT_LEN }?.let {
+            if (out.size < MAX_CONTEXT_TEXTS) out.add(it)
+        }
+    }
+
+    private fun buildNodeMeta(node: AssistStructure.ViewNode): String {
+        val parts = ArrayList<String>(4)
+        node.idEntry?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
+        node.hint?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
+        node.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
+        node.htmlInfo?.attributes?.forEach { attr ->
+            val k = attr.first
+            val v = attr.second
+            if (k.equals("name", true) || k.equals("id", true) || k.equals("placeholder", true) || k.equals("autocomplete", true)) {
+                if (v.isNotBlank()) parts.add(v)
+            }
+        }
+        return parts.joinToString(" ")
+    }
+
+    private fun isNumericPasswordNode(node: AssistStructure.ViewNode): Boolean {
+        val inputType = node.inputType
+        val inputClass = inputType and InputType.TYPE_MASK_CLASS
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        if (inputClass == InputType.TYPE_CLASS_NUMBER && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD) {
+            return true
+        }
+        if (inputClass == InputType.TYPE_CLASS_NUMBER) {
+            return true
+        }
+        val attrs = node.htmlInfo?.attributes.orEmpty().associate {
+            it.first.lowercase() to it.second.lowercase()
+        }
+        return attrs["inputmode"] == "numeric" || attrs["inputmode"] == "decimal" || attrs["type"] == "number"
+    }
+
+    private fun isShortPinLengthNode(node: AssistStructure.ViewNode): Boolean {
+        val maxLen = node.maxTextLength
+        if (maxLen in 4..6) return true
+        val htmlMax = node.htmlInfo?.attributes
+            ?.firstOrNull { it.first.equals("maxlength", ignoreCase = true) }
+            ?.second?.toIntOrNull()
+        return htmlMax != null && htmlMax in 4..6
+    }
+
     private enum class FieldKind { USERNAME, PASSWORD, NONE }
 
     private fun classifyNode(node: AssistStructure.ViewNode): FieldKind {
@@ -107,6 +228,9 @@ object AutofillStructureParser {
 
         // 1. Explicit Android autofillHints
         val hints = node.autofillHints.orEmpty().map { it.lowercase() }
+        if (hints.any { it.contains("creditcard") || it.contains("otp") || it.contains("securitycode") }) {
+            return FieldKind.NONE
+        }
         if (hints.any { it.contains("password") }) return FieldKind.PASSWORD
         if (hints.any { it.contains("username") || it.contains("email") || it.contains("phone") }) {
             return FieldKind.USERNAME
@@ -118,26 +242,34 @@ object AutofillStructureParser {
             val attrs = node.htmlInfo?.attributes.orEmpty().associate {
                 it.first.lowercase() to it.second.lowercase()
             }
+            val autocomplete = attrs["autocomplete"].orEmpty()
+            if (autocomplete.contains("cc-") || autocomplete.contains("one-time-code")) {
+                return FieldKind.NONE
+            }
             when (attrs["type"]) {
                 "password" -> return FieldKind.PASSWORD
                 "email", "tel" -> return FieldKind.USERNAME
             }
-            val autocomplete = attrs["autocomplete"].orEmpty()
             if (autocomplete.contains("password")) return FieldKind.PASSWORD
             if (autocomplete.contains("username") || autocomplete.contains("email")) return FieldKind.USERNAME
         }
 
         // 3. InputType flags
         val inputType = node.inputType
+        val inputClass = inputType and InputType.TYPE_MASK_CLASS
         val variation = inputType and InputType.TYPE_MASK_VARIATION
-        val isPasswordInput = variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
-            variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
-            variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
-            variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        val isPasswordInput = (inputClass == InputType.TYPE_CLASS_TEXT && (
+            variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            )) ||
+            (inputClass == InputType.TYPE_CLASS_NUMBER && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD)
         if (isPasswordInput) return FieldKind.PASSWORD
 
-        val isEmailInput = variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
-            variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
+        val isEmailInput = inputClass == InputType.TYPE_CLASS_TEXT && (
+            variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
+            )
         if (isEmailInput) return FieldKind.USERNAME
 
         // 4. Heuristic fallback on idEntry / hint / contentDescription
