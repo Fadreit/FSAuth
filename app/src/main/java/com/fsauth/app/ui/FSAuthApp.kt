@@ -143,15 +143,20 @@ fun FSAuthApp(
                         onShowMessage = viewModel::showMessage
                     )
 
-                    AppScene.LOCK -> LockScreen(
-                        biometricEnabled = state.settings.biometricEnabled &&
+                    AppScene.LOCK -> {
+                        val canUseBiometric = state.isLockPolicyReady &&
+                            state.settings.biometricEnabled &&
                             state.biometricHardwareEnrolled &&
-                            !state.periodicMasterCheckRequired,
-                        errorMessage = state.lockErrorMessage,
-                        isUnlocking = state.isAuthBusy,
-                        onUnlockWithPassword = viewModel::unlockWithMasterPassword,
-                        onUnlockWithBiometric = onRequestBiometricUnlock
-                    )
+                            !state.periodicMasterCheckRequired
+                        LockScreen(
+                            biometricEnabled = canUseBiometric,
+                            errorMessage = state.lockErrorMessage,
+                            isUnlocking = state.isAuthBusy,
+                            autoTriggerBiometricKey = state.autoBiometricTriggerId,
+                            onUnlockWithPassword = viewModel::unlockWithMasterPassword,
+                            onUnlockWithBiometric = onRequestBiometricUnlock
+                        )
+                    }
 
                     AppScene.MAIN -> when (state.activeTab) {
                         MainTab.VAULT -> VaultScreen(
@@ -278,6 +283,9 @@ fun FSAuthApp(
                 initialTab = sheet.initialTab,
                 importPreview = state.importPreview,
                 isBusy = state.transferBusy,
+                transferError = state.transferError,
+                onBeforeOpenSystemPicker = viewModel::prepareForExternalPicker,
+                onClearTransferError = viewModel::clearTransferError,
                 onExportToUri = viewModel::exportEncryptedBackupToUri,
                 onPreviewImportUri = viewModel::previewImportFromUri,
                 onOpenQrScanForGa = { viewModel.openSheet(ActiveSheet.QrScan) },
@@ -288,6 +296,9 @@ fun FSAuthApp(
 
             ActiveSheet.PlaintextExport -> PlaintextExportSheet(
                 isBusy = state.transferBusy,
+                transferError = state.transferError,
+                onBeforeOpenSystemPicker = viewModel::prepareForExternalPicker,
+                onClearTransferError = viewModel::clearTransferError,
                 onExportPlaintext = viewModel::exportPlaintextToUri,
                 onDismiss = viewModel::closeSheet
             )
@@ -308,6 +319,7 @@ fun FSAuthApp(
             ActiveSheet.AutofillGuide -> AutofillGuideSheet(onDismiss = viewModel::closeSheet)
 
             ActiveSheet.QrScan -> QrScanSheet(
+                onBeforeOpenGallery = viewModel::prepareForExternalPicker,
                 onQrDetected = viewModel::handleQrPayload,
                 onPickGalleryUri = viewModel::decodeQrFromGalleryUri,
                 onManualInput = { viewModel.openSheet(ActiveSheet.Create(VaultItemType.TOTP)) },

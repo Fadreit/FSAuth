@@ -52,6 +52,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
 fun QrScanSheet(
+    onBeforeOpenGallery: () -> Unit = {},
     onQrDetected: (String) -> Unit,
     onPickGalleryUri: (Uri) -> Unit,
     onManualInput: () -> Unit,
@@ -153,7 +154,10 @@ fun QrScanSheet(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             OutlinedButton(
-                onClick = { galleryLauncher.launch("image/*") },
+                onClick = {
+                    onBeforeOpenGallery()
+                    galleryLauncher.launch("image/*")
+                },
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(12.dp)
             ) {

@@ -144,10 +144,16 @@ class FsAuthBackupCodec(
 
     fun decodeEncrypted(rawEnvelopeJson: String, password: CharArray): List<VaultItem> {
         require(password.isNotEmpty()) { "请输入备份文件密码" }
+        val cleanedText = rawEnvelopeJson.removePrefix("\uFEFF").trim()
+        require(cleanedText.isNotEmpty()) { "所选 .fsauth 备份文件内容为空" }
+
         val envelope = runCatching {
-            compactJson.decodeFromString<FsAuthBackupEnvelope>(rawEnvelopeJson.removePrefix("\uFEFF"))
+            compactJson.decodeFromString<FsAuthBackupEnvelope>(cleanedText)
         }.getOrElse { e ->
-            throw IllegalArgumentException("无效的 .fsauth 备份文件格式", e)
+            if (cleanedText.startsWith("{") && cleanedText.contains("\"items\"") && !cleanedText.contains("\"kdf\"")) {
+                throw IllegalArgumentException("所选文件为明文 JSON 导出，并非 .fsauth 加密备份", e)
+            }
+            throw IllegalArgumentException("无效的 .fsauth 备份文件格式，请确认选择了正确的备份文件", e)
         }
 
         require(envelope.format == FsAuthBackupEnvelope.FORMAT_ID) {
@@ -164,9 +170,13 @@ class FsAuthBackupCodec(
             iterations = envelope.kdf.iterations,
             parallelism = envelope.kdf.parallelism
         )
-        val salt = Base64.getDecoder().decode(envelope.kdf.salt)
-        val iv = Base64.getDecoder().decode(envelope.cipher.iv)
-        val ciphertext = Base64.getDecoder().decode(envelope.payload)
+        val mimeDecoder = Base64.getMimeDecoder()
+        val salt = runCatching { mimeDecoder.decode(envelope.kdf.salt.trim()) }
+            .getOrElse { throw IllegalArgumentException("备份文件盐值数据已损坏", it) }
+        val iv = runCatching { mimeDecoder.decode(envelope.cipher.iv.trim()) }
+            .getOrElse { throw IllegalArgumentException("备份文件加密头已损坏", it) }
+        val ciphertext = runCatching { mimeDecoder.decode(envelope.payload.trim()) }
+            .getOrElse { throw IllegalArgumentException("备份文件密文载荷已损坏", it) }
 
         val key = kdf.deriveKey(password, salt, kdfParams)
         val plaintextBytes = try {

@@ -248,6 +248,35 @@ class CryptoAndBackupGoldenTest {
     }
 
     @Test
+    fun fsauthBackupContainer_toleratesBomWhitespaceAndRejectsPlaintextJsonClearly() {
+        val codec = FsAuthBackupCodec(kdf, fastTestParams)
+        val item = VaultItem(
+            id = "id-bom-1",
+            type = VaultItemType.LOGIN,
+            brandKey = "github",
+            title = "GitHub",
+            pinyinIndex = "github",
+            username = "dev@fsauth.org",
+            password = "Secret!2026"
+        )
+        val encoded = codec.encodeEncrypted(listOf(item), "BackupPwd#1".toCharArray())
+        val withBomAndWhitespace = "\uFEFF\n  $encoded  \r\n"
+
+        val restored = codec.decodeEncrypted(withBomAndWhitespace, "BackupPwd#1".toCharArray())
+        assertEquals(1, restored.size)
+        assertEquals("GitHub", restored[0].title)
+
+        // Plaintext JSON export should fail with clear diagnostic message
+        val plaintextJson = codec.encodePlaintextJson(listOf(item))
+        try {
+            codec.decodeEncrypted(plaintextJson, "BackupPwd#1".toCharArray())
+            fail("Expected IllegalArgumentException for plaintext JSON imported as .fsauth")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message.orEmpty().contains("明文 JSON"))
+        }
+    }
+
+    @Test
     fun periodicMasterCheck_enforces7DayIntervalAndRebootDetection() {
         val enabledSettings = SecuritySettings(biometricEnabled = true, periodicMasterCheck = true)
         val disabledSettings = SecuritySettings(biometricEnabled = true, periodicMasterCheck = false)

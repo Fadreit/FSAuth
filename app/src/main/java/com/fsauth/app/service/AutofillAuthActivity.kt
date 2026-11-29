@@ -113,6 +113,7 @@ class AutofillAuthActivity : FragmentActivity() {
                         biometricEnabled = canUseBiometric,
                         errorMessage = errorMessage,
                         isUnlocking = isUnlocking,
+                        autoTriggerBiometricKey = if (canUseBiometric) 1 else 0,
                         onUnlockWithPassword = { rawPassword ->
                             isUnlocking = true
                             errorMessage = null

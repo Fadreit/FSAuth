@@ -19,6 +19,9 @@ class MainActivity : FragmentActivity() {
 
     private val viewModel: FSAuthViewModel by viewModels()
 
+    private var isBiometricPromptShowing = false
+    private var wentToBackground = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -31,6 +34,19 @@ class MainActivity : FragmentActivity() {
                 onRequestBiometricUnlock = { triggerBiometricUnlock() },
                 onRequestBiometricEnroll = { triggerBiometricEnroll() }
             )
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        wentToBackground = true
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (wentToBackground) {
+            wentToBackground = false
+            viewModel.onReturnedToForeground()
         }
     }
 
@@ -52,6 +68,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun triggerBiometricUnlock() {
+        if (isBiometricPromptShowing) return
         if (!canUseStrongBiometrics()) {
             viewModel.showMessage("当前设备未开启生物识别，请使用主密码解锁")
             return
@@ -66,11 +83,13 @@ class MainActivity : FragmentActivity() {
             return
         }
 
+        isBiometricPromptShowing = true
         val prompt = BiometricPrompt(
             this,
             ContextCompat.getMainExecutor(this),
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    isBiometricPromptShowing = false
                     val authCipher = result.cryptoObject?.cipher
                     if (authCipher != null) {
                         viewModel.unlockWithBiometric(authCipher)
@@ -80,6 +99,7 @@ class MainActivity : FragmentActivity() {
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    isBiometricPromptShowing = false
                     if (errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON &&
                         errorCode != BiometricPrompt.ERROR_USER_CANCELED
                     ) {
@@ -96,7 +116,12 @@ class MainActivity : FragmentActivity() {
             .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
             .build()
 
-        prompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
+        runCatching {
+            prompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
+        }.onFailure { err ->
+            isBiometricPromptShowing = false
+            viewModel.showMessage("无法启动生物识别：${err.message.orEmpty()}")
+        }
     }
 
     private fun triggerBiometricEnroll() {

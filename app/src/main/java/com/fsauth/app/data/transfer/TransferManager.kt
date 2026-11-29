@@ -81,6 +81,7 @@ class DefaultTransferManager(
     ): Result<ImportPreview> = withContext(Dispatchers.IO) {
         runCatching {
             val rawBytes = inputStream.use { it.readBytes() }
+            require(rawBytes.isNotEmpty()) { "所选文件内容为空，请重新选择" }
             val parsedItems = when (format) {
                 ImportSourceFormat.FSAUTH -> {
                     val pwd = backupPassword?.takeIf { it.isNotEmpty() }
