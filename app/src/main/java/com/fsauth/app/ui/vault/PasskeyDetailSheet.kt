@@ -78,7 +78,7 @@ fun PasskeyDetailSheet(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        MicroTagBadge(label = "Passkey", accent = true)
+                        MicroTagBadge(label = "通行密钥", accent = true)
                     }
                     Text(
                         text = "创建于 ${passkey.createdAt}",
@@ -89,10 +89,10 @@ fun PasskeyDetailSheet(
             }
 
             PasskeyMetaRow(
-                label = "依赖方域名（RP ID）",
+                label = "所属网站",
                 value = passkey.rpId,
                 monospace = true,
-                onCopy = { onCopy("域名", passkey.rpId) }
+                onCopy = { onCopy("网站域名", passkey.rpId) }
             )
 
             PasskeyMetaRow(
@@ -103,10 +103,10 @@ fun PasskeyDetailSheet(
             )
 
             PasskeyMetaRow(
-                label = "凭证 ID",
+                label = "密钥标识",
                 value = passkey.credentialId,
                 monospace = true,
-                onCopy = { onCopy("通行密钥 ID", passkey.credentialId) }
+                onCopy = { onCopy("密钥标识", passkey.credentialId) }
             )
 
             Column(
@@ -122,20 +122,7 @@ fun PasskeyDetailSheet(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("签名算法", fontSize = 12.sp, color = colors.textSecondary)
-                    Text(
-                        text = "ECDSA P-256 (ES256)",
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.success
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("已签名认证次数", fontSize = 12.sp, color = colors.textSecondary)
+                    Text("使用次数", fontSize = 12.sp, color = colors.textSecondary)
                     Text(
                         text = "${passkey.signCount} 次",
                         fontSize = 12.sp,
@@ -147,11 +134,12 @@ fun PasskeyDetailSheet(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("存储方式", fontSize = 12.sp, color = colors.textSecondary)
+                    Text("保存方式", fontSize = 12.sp, color = colors.textSecondary)
                     Text(
-                        text = "本地 SQLCipher + DEK 双层加密",
+                        text = "仅存本机 · 已加密",
                         fontSize = 12.sp,
-                        color = colors.textPrimary
+                        fontWeight = FontWeight.Medium,
+                        color = colors.success
                     )
                 }
             }
@@ -167,7 +155,7 @@ fun PasskeyDetailSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "永久删除后该通行密钥无法恢复（除非有 .fsauth 备份）。确认删除「${passkey.rpName}」的通行密钥？",
+                        text = "删除后无法恢复（除非已导出加密备份）。确定要删除「${passkey.rpName}」的通行密钥吗？",
                         fontSize = 12.5.sp,
                         lineHeight = 18.sp,
                         color = colors.danger
@@ -201,7 +189,7 @@ fun PasskeyDetailSheet(
                         .padding(bottom = 12.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("删除此通行密钥", color = colors.danger, fontWeight = FontWeight.SemiBold)
+                    Text("删除通行密钥", color = colors.danger, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -259,7 +247,7 @@ fun CreateLocalPasskeySheet(
     var userName by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
 
-    FSAuthBottomSheet(title = "本地创建通行密钥", onDismiss = onDismiss) {
+    FSAuthBottomSheet(title = "添加通行密钥", onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -275,7 +263,7 @@ fun CreateLocalPasskeySheet(
                     .padding(12.dp)
             ) {
                 Text(
-                    text = "在 Android 14+ 设备开启 FSAuth 通行密钥服务后，访问支持 Passkey 的网站或应用时将自动弹出保存。您也可在此手动生成一条本地 ES256 密钥记录。",
+                    text = "在系统设置中开启 FSAuth 通行密钥服务后，访问支持免密登录的网站或应用时会自动提示保存。你也可以在此手动添加。",
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
                     color = colors.textPrimary
@@ -285,8 +273,8 @@ fun CreateLocalPasskeySheet(
             OutlinedTextField(
                 value = rpId,
                 onValueChange = { rpId = it; error = null },
-                label = { Text("网站域名（RP ID）") },
-                placeholder = { Text("如：github.com") },
+                label = { Text("网站域名") },
+                placeholder = { Text("例如：github.com") },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -295,8 +283,8 @@ fun CreateLocalPasskeySheet(
             OutlinedTextField(
                 value = rpName,
                 onValueChange = { rpName = it },
-                label = { Text("服务名称（选填）") },
-                placeholder = { Text("如：GitHub") },
+                label = { Text("网站或应用名称（选填）") },
+                placeholder = { Text("例如：GitHub") },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -306,7 +294,7 @@ fun CreateLocalPasskeySheet(
                 value = userName,
                 onValueChange = { userName = it; error = null },
                 label = { Text("用户名 / 邮箱") },
-                placeholder = { Text("如：user@example.com") },
+                placeholder = { Text("例如：user@example.com") },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -332,7 +320,7 @@ fun CreateLocalPasskeySheet(
                 Button(
                     onClick = {
                         if (rpId.trim().isEmpty()) {
-                            error = "请输入网站域名（如 github.com）"
+                            error = "请输入网站域名，例如 github.com"
                             return@Button
                         }
                         if (userName.trim().isEmpty()) {
@@ -345,7 +333,7 @@ fun CreateLocalPasskeySheet(
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
                 ) {
-                    Text("生成本地 Passkey", fontWeight = FontWeight.SemiBold)
+                    Text("保存通行密钥", fontWeight = FontWeight.SemiBold)
                 }
             }
         }

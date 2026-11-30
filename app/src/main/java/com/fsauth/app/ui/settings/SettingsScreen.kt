@@ -267,7 +267,7 @@ fun SettingsScreen(
                         iconBg = colors.tintSlateBg,
                         iconFg = colors.tintSlateFg,
                         title = "自动填充与通行密钥",
-                        subtitle = "系统自动填充与 Passkey 服务设置",
+                        subtitle = "开启系统自动填充与免密登录",
                         onClick = onOpenAutofillGuide
                     )
                     SettingsRowDivider()

@@ -245,8 +245,8 @@ fun ExpandableFabOverlay(
             }
         ),
         FabMenuOption(
-            title = "通行密钥（Passkey）",
-            subtitle = "本地生成离线通行密钥",
+            title = "通行密钥",
+            subtitle = "添加免密登录通行密钥",
             icon = Icons.Rounded.Fingerprint,
             iconBg = colors.tintVioletBg,
             iconFg = colors.tintVioletFg,

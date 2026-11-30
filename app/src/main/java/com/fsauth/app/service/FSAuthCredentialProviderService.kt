@@ -68,7 +68,7 @@ class FSAuthCredentialProviderService : CredentialProviderService() {
         }
 
         val parsed = runCatching { PasskeyCryptoEngine.parseCreateOptions(request.requestJson) }.getOrNull()
-        val accountLabel = parsed?.let { "${it.rpName} · ${it.userName}" } ?: "FSAuth 本地通行密钥"
+        val accountLabel = parsed?.let { "${it.rpName} · ${it.userName}" } ?: "FSAuth 通行密钥"
 
         val pendingIntent = buildPendingIntent(
             context = this,
@@ -77,7 +77,7 @@ class FSAuthCredentialProviderService : CredentialProviderService() {
         )
 
         val entry = CreateEntry.Builder(accountName = accountLabel, pendingIntent = pendingIntent)
-            .setDescription("端到端本地加密保存在 FSAuth")
+            .setDescription("加密保存在 FSAuth")
             .build()
 
         if (!cancellationSignal.isCanceled) {

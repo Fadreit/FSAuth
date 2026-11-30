@@ -88,7 +88,7 @@ class SqlCipherPasskeyRepository(
         if (options.excludedCredentialIds.isNotEmpty() &&
             existingForRp.any { it.credentialId in options.excludedCredentialIds }
         ) {
-            throw IllegalStateException("该账号在当前服务已存在通行密钥")
+            throw IllegalStateException("该账号已保存过通行密钥")
         }
 
         val registration = PasskeyCryptoEngine.createRegistrationResponse(
@@ -111,7 +111,7 @@ class SqlCipherPasskeyRepository(
             rpId = normalizedRpId,
             rpName = options.rpName.trim().ifEmpty { normalizedRpId },
             userId = options.userId,
-            userName = options.userName.trim().ifEmpty { "Passkey 用户" },
+            userName = options.userName.trim().ifEmpty { "默认账号" },
             privateKeyEncrypted = encryptedPrivateKey,
             signCount = 0L,
             createdAt = now
@@ -127,7 +127,7 @@ class SqlCipherPasskeyRepository(
     ): PasskeyCredential = withContext(Dispatchers.IO) {
         val db = sessionManager.requireDatabase()
         val cleanRpId = DomainMatcher.extractHost(rpId).ifBlank { rpId.trim().lowercase() }
-        require(cleanRpId.isNotEmpty()) { "请输入有效的网站域名（RP ID）" }
+        require(cleanRpId.isNotEmpty()) { "请输入有效的网站域名" }
 
         val material = PasskeyCryptoEngine.generateEs256Credential()
         val aad = PasskeyCryptoEngine.passkeyAad(cleanRpId, material.credentialIdBase64Url)
@@ -246,7 +246,7 @@ class SqlCipherPasskeyRepository(
                     rpId = rec.rpId.lowercase(),
                     rpName = rec.rpName.ifBlank { rec.rpId },
                     userId = userIdBytes,
-                    userName = rec.userName.ifBlank { "Passkey 用户" },
+                    userName = rec.userName.ifBlank { "默认账号" },
                     privateKeyEncrypted = encrypted,
                     signCount = rec.signCount,
                     createdAt = rec.createdAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()

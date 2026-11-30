@@ -76,6 +76,11 @@ sealed interface ActiveSheet {
     data object CheckUpdate : ActiveSheet
 }
 
+data class SnackbarEvent(
+    val id: Long,
+    val message: String
+)
+
 data class FSAuthUiState(
     val scene: AppScene = AppScene.ONBOARDING,
     val activeTab: MainTab = MainTab.VAULT,
@@ -102,7 +107,7 @@ data class FSAuthUiState(
     val importPreview: ImportPreview? = null,
     val transferBusy: Boolean = false,
     val transferError: String? = null,
-    val snackbarMessage: String? = null
+    val snackbarEvent: SnackbarEvent? = null
 )
 
 @HiltViewModel
@@ -125,6 +130,8 @@ class FSAuthViewModel @Inject constructor(
 
     @Volatile
     private var suppressNextAutoBiometric = false
+
+    private var nextSnackbarEventId = 0L
 
     private val _uiState = MutableStateFlow(
         FSAuthUiState(
@@ -868,9 +875,9 @@ class FSAuthViewModel @Inject constructor(
             }.onSuccess { created ->
                 closeSheet()
                 loadUnlockedVaultData()
-                showMessage("已在本地创建「${created.rpName}」通行密钥")
+                showMessage("已保存「${created.rpName}」通行密钥")
             }.onFailure { err ->
-                showMessage("创建通行密钥失败：${err.message.orEmpty()}")
+                showMessage("保存失败：${err.message.orEmpty()}")
             }
         }
     }
@@ -891,10 +898,17 @@ class FSAuthViewModel @Inject constructor(
     }
 
     fun showMessage(message: String) {
-        _uiState.update { it.copy(snackbarMessage = message) }
+        val eventId = ++nextSnackbarEventId
+        _uiState.update { it.copy(snackbarEvent = SnackbarEvent(eventId, message)) }
     }
 
-    fun clearMessage() {
-        _uiState.update { it.copy(snackbarMessage = null) }
+    fun clearMessage(eventId: Long) {
+        _uiState.update { state ->
+            if (state.snackbarEvent?.id == eventId) {
+                state.copy(snackbarEvent = null)
+            } else {
+                state
+            }
+        }
     }
 }

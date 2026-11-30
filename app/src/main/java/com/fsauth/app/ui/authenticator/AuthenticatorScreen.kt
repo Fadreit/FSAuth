@@ -78,8 +78,8 @@ fun AuthenticatorScreen(
 
     val fabOptions = listOf(
         FabMenuOption(
-            title = "扫码添加 2FA",
-            subtitle = "相机扫码或相册识别二维码",
+            title = "扫码添加",
+            subtitle = "扫描或从相册识别二维码",
             icon = Icons.Rounded.QrCodeScanner,
             iconBg = colors.tintEmeraldBg,
             iconFg = colors.tintEmeraldFg,
@@ -89,8 +89,8 @@ fun AuthenticatorScreen(
             }
         ),
         FabMenuOption(
-            title = "手动输入密钥",
-            subtitle = "输入 Base32 密钥或 otpauth 链接",
+            title = "手动输入",
+            subtitle = "输入两步验证密钥或链接",
             icon = Icons.Rounded.Edit,
             iconBg = colors.tintSkyBg,
             iconFg = colors.tintSkyFg,
@@ -100,8 +100,8 @@ fun AuthenticatorScreen(
             }
         ),
         FabMenuOption(
-            title = "新建账密 + 2FA",
-            subtitle = "同时保存登录密码与两步验证",
+            title = "账号密码与验证器",
+            subtitle = "同时保存登录密码和动态验证码",
             icon = Icons.Rounded.Key,
             iconBg = colors.tintIndigoBg,
             iconFg = colors.tintIndigoFg,
@@ -163,7 +163,7 @@ fun AuthenticatorScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (items.none { it.hasTotp }) "暂无 2FA 验证器，点击右下角 + 添加" else "未找到匹配项",
+                        text = if (items.none { it.hasTotp }) "暂无验证器，点击右下角 + 添加" else "未找到匹配项",
                         fontSize = 13.5.sp,
                         color = colors.textTertiary
                     )

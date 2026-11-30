@@ -159,7 +159,7 @@ fun VaultScreen(
                 FSAuthSearchBar(
                     query = searchQuery,
                     onQueryChange = onSearchChange,
-                    placeholder = "搜索凭证与通行密钥（支持拼音首字母）"
+                    placeholder = "搜索凭证、账号或通行密钥"
                 )
 
                 LazyRow(
@@ -186,7 +186,7 @@ fun VaultScreen(
                     Text(
                         text = when {
                             activeFilterKey == "passkey" && passkeys.isEmpty() ->
-                                "暂无本地通行密钥，在系统设置开启 FSAuth 通行密钥服务或点击右下角 + 创建"
+                                "暂无通行密钥，点击右下角 + 添加，或在系统设置中开启通行密钥服务"
                             items.isEmpty() && passkeys.isEmpty() ->
                                 "凭证库为空，点击右下角 + 新建或导入"
                             else -> "未找到匹配项"
@@ -218,7 +218,7 @@ fun VaultScreen(
                     if (filteredPasskeys.isNotEmpty()) {
                         item(key = "header_passkeys") {
                             if (starredItems.isNotEmpty()) Spacer(modifier = Modifier.height(4.dp))
-                            SectionHeaderRow("通行密钥（Passkey）", filteredPasskeys.size)
+                            SectionHeaderRow("通行密钥", filteredPasskeys.size)
                         }
                         items(filteredPasskeys, key = { "pk_${it.credentialId}" }) { passkey ->
                             PasskeyItemCard(
@@ -327,7 +327,7 @@ private fun PasskeyItemCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    MicroTagBadge(label = "Passkey", accent = true)
+                    MicroTagBadge(label = "通行密钥", accent = true)
                 }
                 Text(
                     text = "${passkey.userName} · ${passkey.rpId}",

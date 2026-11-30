@@ -353,7 +353,7 @@ fun BackupImportSheet(
                     color = colors.textPrimary
                 )
                 Text(
-                    text = "包含全部账号密码、验证器、安全笔记、标签与历史密码，导出文件已加密保护。",
+                    text = "包含全部账号密码、通行密钥、验证器与安全笔记，导出文件已加密保护。",
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
                     color = colors.textSecondary
@@ -724,10 +724,10 @@ fun AutofillGuideSheet(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val supportsSystemPasskey = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE
     val guides = listOf(
-        "通行密钥（Passkey · Android 14+）" to if (supportsSystemPasskey) {
-            "系统设置 → 密码、通行密钥与自动填充 → 勾选 FSAuth 作为通行密钥提供方，即可在浏览器与应用本地保存并使用通行密钥。"
+        "通行密钥服务" to if (supportsSystemPasskey) {
+            "在系统设置 → 密码、通行密钥与自动填充中勾选 FSAuth，即可在浏览器和应用里保存并使用通行密钥登录。"
         } else {
-            "当前系统版本低于 Android 14，系统级通行密钥接管需 Android 14 及以上；本地通行密钥记录与 .fsauth 加密备份仍可正常使用。"
+            "系统自动调用通行密钥需要 Android 14 及以上版本，当前系统仍可在本机管理通行密钥并随加密备份导出。"
         },
         "HyperOS / MIUI" to "设置 → 更多设置 → 语言与输入法 → 自动填充服务选择 FSAuth，并开启后台弹出界面权限。",
         "ColorOS / Realme UI" to "设置 → 系统设置 → 键盘与输入法 → 自动填充服务选择 FSAuth。",
@@ -772,7 +772,7 @@ fun AutofillGuideSheet(onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("前往系统开启通行密钥服务", color = colors.primary, fontWeight = FontWeight.SemiBold)
+                    Text("前往系统设置开启", color = colors.primary, fontWeight = FontWeight.SemiBold)
                 }
             }
 

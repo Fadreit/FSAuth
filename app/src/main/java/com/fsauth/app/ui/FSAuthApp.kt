@@ -25,11 +25,11 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -45,6 +45,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fsauth.app.domain.model.VaultItemType
 import com.fsauth.app.ui.authenticator.AuthenticatorScreen
 import com.fsauth.app.ui.authenticator.QrScanSheet
+import com.fsauth.app.ui.components.FSAuthSnackbarHost
+import com.fsauth.app.ui.components.LocalFSAuthSnackbarHostState
 import com.fsauth.app.ui.lock.LockScreen
 import com.fsauth.app.ui.onboarding.OnboardingScreen
 import com.fsauth.app.ui.settings.AboutFSAuthSheet
@@ -83,12 +85,14 @@ fun FSAuthApp(
         onFlagSecureChanged(state.settings.flagSecureEnabled)
     }
 
-    LaunchedEffect(state.snackbarMessage) {
-        val msg = state.snackbarMessage
-        if (msg != null) {
-            snackbarHostState.showSnackbar(msg)
-            viewModel.clearMessage()
-        }
+    LaunchedEffect(state.snackbarEvent?.id) {
+        val event = state.snackbarEvent ?: return@LaunchedEffect
+        snackbarHostState.currentSnackbarData?.dismiss()
+        snackbarHostState.showSnackbar(
+            message = event.message,
+            duration = SnackbarDuration.Short
+        )
+        viewModel.clearMessage(event.id)
     }
 
     fun openExternalUrl(url: String) {
@@ -105,19 +109,15 @@ fun FSAuthApp(
     FSAuthTheme(themeMode = state.settings.themeMode) {
         val colors = FSAuthTheme.colors
 
-        Scaffold(
-            containerColor = colors.bgPage,
-            snackbarHost = {
-                SnackbarHost(hostState = snackbarHostState) { data ->
-                    Snackbar(
-                        snackbarData = data,
-                        containerColor = colors.snackbarBg,
-                        contentColor = colors.snackbarText,
-                        shape = RoundedCornerShape(13.dp)
-                    )
-                }
-            },
-            bottomBar = {
+        CompositionLocalProvider(LocalFSAuthSnackbarHostState provides snackbarHostState) {
+            Scaffold(
+                containerColor = colors.bgPage,
+                snackbarHost = {
+                    if (state.activeSheet == null) {
+                        FSAuthSnackbarHost(hostState = snackbarHostState)
+                    }
+                },
+                bottomBar = {
                 if (state.scene == AppScene.MAIN) {
                     FSAuthBottomNavigationBar(
                         activeTab = state.activeTab,
@@ -391,6 +391,7 @@ fun FSAuthApp(
             )
 
             null -> Unit
+        }
         }
     }
 }

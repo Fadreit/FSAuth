@@ -125,14 +125,14 @@ fun PasswordGeneratorSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "生成结果（可直接编辑微调）",
+                        text = "密码（点击可修改）",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.textSecondary
                     )
                     Text(
-                        text = if (strength.entropyBits > 0) {
-                            "强度：${strength.label} · ${strength.entropyBits} bits"
+                        text = if (strength.level == PasswordStrengthLevel.EMPTY) {
+                            strength.label
                         } else {
                             "强度：${strength.label}"
                         },
@@ -154,7 +154,7 @@ fun PasswordGeneratorSheet(
                     ),
                     placeholder = {
                         Text(
-                            text = "输入或点击下方重新生成密码",
+                            text = "点击下方重新生成，或直接输入修改",
                             fontSize = 13.sp,
                             color = colors.textTertiary
                         )
@@ -195,10 +195,10 @@ fun PasswordGeneratorSheet(
                 )
             }
 
-            // Fixed Substring Preservation Section (e.g. keep "fs" -> "123fs456")
+            // Fixed Substring Preservation Section
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Text(
-                    text = "保留固定字符（选填）",
+                    text = "固定字符（选填）",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.textSecondary
@@ -211,7 +211,7 @@ fun PasswordGeneratorSheet(
                     },
                     placeholder = {
                         Text(
-                            text = "如：fs（生成时保留不变，如 123fs456）",
+                            text = "输入想保留的字符，留空则完全随机",
                             fontSize = 12.5.sp
                         )
                     },

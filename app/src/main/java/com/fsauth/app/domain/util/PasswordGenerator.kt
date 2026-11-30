@@ -157,7 +157,7 @@ object PasswordGenerator {
                 score = 0f,
                 entropyBits = 0,
                 label = PasswordStrengthLevel.EMPTY.label,
-                hint = "输入或生成密码以检测强度"
+                hint = "输入或生成密码后将自动检测强度"
             )
         }
 
@@ -196,7 +196,7 @@ object PasswordGenerator {
         }
         if (hasUnicode) {
             poolSize += 64
-            kinds.add("扩展字符")
+            kinds.add("其他字符")
         }
         if (poolSize <= 0) poolSize = 26
 
@@ -215,9 +215,9 @@ object PasswordGenerator {
         }
 
         val suggestion = when (level) {
-            PasswordStrengthLevel.WEAK -> "建议至少 12 位并混合字母、数字与符号"
-            PasswordStrengthLevel.FAIR -> "可适当增加长度或加入符号以进一步加固"
-            else -> "${password.length} 位 · 含 ${kinds.joinToString("/")}"
+            PasswordStrengthLevel.WEAK -> "建议至少 12 位，包含字母、数字和符号"
+            PasswordStrengthLevel.FAIR -> "增加长度或加入符号会更安全"
+            else -> "共 ${password.length} 位，包含${kinds.joinToString("、")}"
         }
 
         return PasswordStrengthResult(

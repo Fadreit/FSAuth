@@ -150,7 +150,7 @@ class PasskeyProviderActivity : FragmentActivity() {
         if ((mode == MODE_REGISTER && parsedCreate == null) ||
             (mode == MODE_AUTHENTICATE && parsedGet == null)
         ) {
-            finishError(mode, "无法解析通行密钥请求参数")
+            finishError(mode, "无法识别本次登录请求，请重试")
             return
         }
 
@@ -282,7 +282,7 @@ class PasskeyProviderActivity : FragmentActivity() {
                                         res.onSuccess { (saved, regJson) ->
                                             Toast.makeText(
                                                 this@PasskeyProviderActivity,
-                                                "已在本地保存「${saved.rpName}」通行密钥",
+                                                "已保存「${saved.rpName}」通行密钥",
                                                 Toast.LENGTH_SHORT
                                             ).show()
                                             val resultIntent = Intent()
@@ -547,13 +547,13 @@ private fun PasskeyConfirmSheet(
                     )
                     Column {
                         Text(
-                            text = if (isCreate) "保存通行密钥（Passkey）" else "使用通行密钥登录",
+                            text = if (isCreate) "保存通行密钥" else "使用通行密钥登录",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "本地离线 ES256 密钥 · 零云端上传",
+                            text = "仅加密保存于本机，不上传云端",
                             fontSize = 11.5.sp,
                             color = colors.textSecondary
                         )
@@ -597,7 +597,7 @@ private fun PasskeyConfirmSheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("服务域名", fontSize = 12.sp, color = colors.textSecondary)
+                        Text("网站", fontSize = 12.sp, color = colors.textSecondary)
                         Text(
                             text = rpId,
                             fontSize = 12.5.sp,
@@ -613,7 +613,7 @@ private fun PasskeyConfirmSheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("账号名", fontSize = 12.sp, color = colors.textSecondary)
+                        Text("账号", fontSize = 12.sp, color = colors.textSecondary)
                         Text(
                             text = userName.ifBlank { "默认账号" },
                             fontSize = 12.5.sp,
@@ -628,11 +628,11 @@ private fun PasskeyConfirmSheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("加密算法", fontSize = 12.sp, color = colors.textSecondary)
+                        Text("保存方式", fontSize = 12.sp, color = colors.textSecondary)
                         Text(
-                            text = "ECDSA P-256 (ES256)",
+                            text = "仅存本机 · 已加密",
                             fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Medium,
                             color = colors.success
                         )
                     }
@@ -679,7 +679,7 @@ private fun PasskeyConfirmSheet(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isCreate) "生成并保存" else "验证并登录",
+                            text = if (isCreate) "确认保存" else "确认登录",
                             fontWeight = FontWeight.SemiBold
                         )
                     }
