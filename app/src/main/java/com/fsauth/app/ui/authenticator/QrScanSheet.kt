@@ -32,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,14 +53,18 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
 fun QrScanSheet(
+    title: String = "添加验证器",
+    showManualInput: Boolean = true,
+    errorMessage: String? = null,
+    scanResetKey: Int = 0,
+    onBeforeOpenGallery: () -> Unit = {},
     onQrDetected: (String) -> Unit,
     onPickGalleryUri: (Uri) -> Unit,
-    onManualInput: () -> Unit,
+    onManualInput: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val colors = FSAuthTheme.colors
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -88,7 +93,7 @@ fun QrScanSheet(
         }
     }
 
-    FSAuthBottomSheet(title = "添加验证器", onDismiss = onDismiss) {
+    FSAuthBottomSheet(title = title, onDismiss = onDismiss) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -100,6 +105,7 @@ fun QrScanSheet(
         ) {
             if (hasCameraPermission) {
                 CameraXQrPreview(
+                    scanResetKey = scanResetKey,
                     onQrDetected = onQrDetected,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -110,7 +116,11 @@ fun QrScanSheet(
                         .border(2.dp, colors.primary, RoundedCornerShape(16.dp))
                 )
                 Text(
-                    text = "支持标准 2FA 及 Google 验证器迁移码",
+                    text = if (showManualInput) {
+                        "支持标准 2FA 及 Google 验证器迁移码"
+                    } else {
+                        "对准 2FA 验证器二维码自动填入密钥"
+                    },
                     fontSize = 11.sp,
                     color = Color.White,
                     modifier = Modifier
@@ -148,23 +158,46 @@ fun QrScanSheet(
             }
         }
 
+        if (!errorMessage.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.dangerSoft)
+                    .border(1.dp, colors.danger.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 11.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = errorMessage,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = colors.danger
+                )
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             OutlinedButton(
-                onClick = { galleryLauncher.launch("image/*") },
+                onClick = {
+                    onBeforeOpenGallery()
+                    galleryLauncher.launch("image/*")
+                },
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Text("相册选图识别", color = colors.textPrimary)
             }
-            OutlinedButton(
-                onClick = onManualInput,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text("手动输入密钥", color = colors.textPrimary)
+            if (showManualInput) {
+                OutlinedButton(
+                    onClick = onManualInput,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("手动输入密钥", color = colors.textPrimary)
+                }
             }
         }
 
@@ -174,13 +207,21 @@ fun QrScanSheet(
 
 @Composable
 private fun CameraXQrPreview(
+    scanResetKey: Int,
     onQrDetected: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
     val detectedOnce = remember { AtomicBoolean(false) }
+    val latestOnQrDetected by rememberUpdatedState(onQrDetected)
+
+    LaunchedEffect(scanResetKey) {
+        if (scanResetKey > 0) {
+            kotlinx.coroutines.delay(1200L)
+            detectedOnce.set(false)
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -210,7 +251,7 @@ private fun CameraXQrPreview(
                                     val decoded = OfflineQrDecoder.decodeImageProxy(imageProxy)
                                     if (!decoded.isNullOrBlank() && detectedOnce.compareAndSet(false, true)) {
                                         ContextCompat.getMainExecutor(ctx).execute {
-                                            onQrDetected(decoded)
+                                            latestOnQrDetected(decoded)
                                         }
                                     }
                                 }

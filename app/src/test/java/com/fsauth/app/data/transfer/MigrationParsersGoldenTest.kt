@@ -290,4 +290,48 @@ class MigrationParsersGoldenTest {
         assertEquals(1, preview.noteCount)
         assertEquals(listOf("GitHub Enterprise"), preview.duplicateTitles)
     }
+
+    @Test
+    fun formTotpQrParser_handlesOtpAuthRawBase32SingleAndBatchMigration() {
+        // 1. Standard otpauth://totp URI
+        val uri = "otpauth://totp/GitHub:dev%40fsauth.org?secret=JBSWY3DPEHPK3PXP&issuer=GitHub"
+        val res1 = FormTotpQrParser.parse(uri)
+        assertTrue(res1 is FormTotpQrResult.Success)
+        val ok1 = res1 as FormTotpQrResult.Success
+        assertEquals(uri, ok1.totpSecretOrUri)
+        assertEquals("GitHub", ok1.suggestedTitle)
+        assertEquals("dev@fsauth.org", ok1.suggestedUsername)
+
+        // 2. Raw Base32 secret
+        val res2 = FormTotpQrParser.parse("JBSWY3DPEHPK3PXP")
+        assertTrue(res2 is FormTotpQrResult.Success)
+        assertEquals("JBSWY3DPEHPK3PXP", (res2 as FormTotpQrResult.Success).totpSecretOrUri)
+
+        // 3. Single-entry Google Authenticator migration URI -> extracted directly
+        val secret1 = "12345678901234567890".toByteArray(StandardCharsets.US_ASCII)
+        val singleMigration = GoogleAuthMigrationParser.encodeToMigrationUri(
+            listOf(GoogleAuthOtpParam(secretBytes = secret1, name = "ops@fsauth.org", issuer = "Cloudflare"))
+        )
+        val res3 = FormTotpQrParser.parse(singleMigration)
+        assertTrue(res3 is FormTotpQrResult.Success)
+        val ok3 = res3 as FormTotpQrResult.Success
+        assertEquals("Cloudflare", ok3.suggestedTitle)
+        assertEquals("ops@fsauth.org", ok3.suggestedUsername)
+        assertTrue(TotpEngine.isValidSecretOrUri(ok3.totpSecretOrUri))
+
+        // 4. Multi-entry Google Authenticator migration URI -> rejected with count
+        val batchMigration = GoogleAuthMigrationParser.encodeToMigrationUri(
+            listOf(
+                GoogleAuthOtpParam(secretBytes = secret1, name = "a@fsauth.org", issuer = "GitHub"),
+                GoogleAuthOtpParam(secretBytes = secret1, name = "b@fsauth.org", issuer = "AWS")
+            )
+        )
+        val res4 = FormTotpQrParser.parse(batchMigration)
+        assertTrue(res4 is FormTotpQrResult.BatchMigrationRejected)
+        assertEquals(2, (res4 as FormTotpQrResult.BatchMigrationRejected).count)
+
+        // 5. Invalid payload
+        val res5 = FormTotpQrParser.parse("https://example.com/not-a-totp")
+        assertTrue(res5 is FormTotpQrResult.Invalid)
+    }
 }

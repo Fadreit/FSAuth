@@ -9,6 +9,7 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.CancellationSignal
 import android.service.autofill.AutofillService
+import android.service.autofill.CustomDescription
 import android.service.autofill.Dataset
 import android.service.autofill.FillCallback
 import android.service.autofill.FillRequest
@@ -17,6 +18,7 @@ import android.service.autofill.InlinePresentation
 import android.service.autofill.SaveCallback
 import android.service.autofill.SaveInfo
 import android.service.autofill.SaveRequest
+import android.view.autofill.AutofillId
 import android.view.autofill.AutofillValue
 import android.view.inputmethod.InlineSuggestionsRequest
 import android.widget.RemoteViews
@@ -24,11 +26,8 @@ import androidx.annotation.RequiresApi
 import androidx.autofill.inline.v1.InlineSuggestionUi
 import com.fsauth.app.R
 import com.fsauth.app.crypto.VaultSessionManager
-import com.fsauth.app.data.repository.DomainMatcher
-import com.fsauth.app.data.repository.VaultItemDraft
 import com.fsauth.app.data.repository.VaultRepository
 import com.fsauth.app.domain.model.VaultItem
-import com.fsauth.app.domain.model.VaultItemType
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,13 +37,14 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
- * Android AutofillService implementation per fsauth.md 2.2 & backend-handoff.md 6.1:
- * - Priority 1: Exact Android packageName match
- * - Priority 2: Registrable webDomain (eTLD+1) match
+ * Android AutofillService implementation:
+ * - Blocks payment passwords, financial PINs, bank card PINs/CVV, and standalone numeric PINs
+ * - Priority 1: Exact Android packageName match; Priority 2: Registrable webDomain (eTLD+1) match
+ * - Always offers an in-vault picker dataset when unlocked so users can pick unbound credentials
+ *   and opt into first-use binding
  * - Android 11+ (API 30+) InlinePresentation keyboard suggestions
- * - Locked-state authentication Dataset that unlocks via LockScreen / Biometrics and auto-fills
- * - Automatic 2FA TOTP copy to sensitive clipboard when filling a TOTP-bound credential
- * - onSaveRequest support for saving new credentials cleanly into the encrypted vault
+ * - Branded SaveInfo CustomDescription + Compose Material 3 Save/Update Confirmation Sheet via
+ *   API 28+ SaveCallback.onSuccess(IntentSender) (works seamlessly even when vault is locked)
  */
 @AndroidEntryPoint
 class FSAuthAutofillService : AutofillService() {
@@ -74,7 +74,7 @@ class FSAuthAutofillService : AutofillService() {
         }
 
         val parsed = AutofillStructureParser.parse(latestStructure, packageName)
-        if (!parsed.hasFillableFields) {
+        if (parsed.isPaymentOrPinScreen || !parsed.hasFillableFields) {
             callback.onSuccess(null)
             return
         }
@@ -112,47 +112,35 @@ class FSAuthAutofillService : AutofillService() {
     override fun onSaveRequest(request: SaveRequest, callback: SaveCallback) {
         val latestStructure = request.fillContexts.lastOrNull()?.structure
         if (latestStructure == null) {
-            callback.onFailure("无法读取表单数据")
-            return
-        }
-
-        if (!sessionManager.isUnlocked) {
-            callback.onFailure("请先解锁 FSAuth 后再保存新凭证")
-            return
-        }
-
-        val parsed = AutofillStructureParser.parse(latestStructure, packageName)
-        if (parsed.extractedPassword.isBlank() && parsed.extractedUsername.isBlank()) {
             callback.onSuccess()
             return
         }
 
-        serviceScope.launch {
-            runCatching {
-                val domain = parsed.webDomain.orEmpty()
-                val appPkg = parsed.packageName.orEmpty()
-                val title = DomainMatcher.extractRegistrableDomain(domain)
-                    .ifBlank { appPkg.substringAfterLast('.') }
-                    .replaceFirstChar { it.uppercase() }
-                    .ifBlank { "自动保存账号" }
-
-                repository.saveItem(
-                    VaultItemDraft(
-                        type = VaultItemType.LOGIN,
-                        title = title,
-                        username = parsed.extractedUsername,
-                        password = parsed.extractedPassword,
-                        url = if (domain.isNotBlank()) "https://$domain" else "",
-                        packageName = if (domain.isBlank()) appPkg else "",
-                        tags = listOf("自动填充")
-                    )
-                )
-            }.onSuccess {
-                callback.onSuccess()
-            }.onFailure {
-                callback.onFailure("保存凭证失败")
-            }
+        val parsed = AutofillStructureParser.parse(latestStructure, packageName)
+        if (AutofillPaymentGuard.shouldIgnoreSavePayload(
+                username = parsed.extractedUsername,
+                password = parsed.extractedPassword,
+                isPaymentOrPinScreen = parsed.isPaymentOrPinScreen
+            )
+        ) {
+            callback.onSuccess()
+            return
         }
+
+        val saveIntent = AutofillAuthActivity.createSaveConfirmIntent(
+            context = this,
+            packageName = parsed.packageName,
+            webDomain = parsed.webDomain,
+            username = parsed.extractedUsername,
+            password = parsed.extractedPassword
+        )
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            REQUEST_CODE_SAVE_CONFIRM,
+            saveIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        )
+        callback.onSuccess(pendingIntent.intentSender)
     }
 
     private fun buildLockedAuthResponse(
@@ -162,7 +150,7 @@ class FSAuthAutofillService : AutofillService() {
         val presentation = buildDropdownPresentation(
             context = this,
             title = "解锁 FSAuth 自动填充",
-            subtitle = "验证主密码或生物识别以匹配账号"
+            subtitle = "验证生物识别或主密码以匹配账号"
         )
         val authIntent = AutofillAuthActivity.createUnlockIntent(
             context = this,
@@ -185,7 +173,7 @@ class FSAuthAutofillService : AutofillService() {
                 inlineRequest = inlineRequest,
                 index = 0,
                 title = "解锁 FSAuth",
-                subtitle = "点击验证并填充",
+                subtitle = "验证并填充",
                 attribution = pendingIntent
             )
             val datasetBuilder = Dataset.Builder(presentation)
@@ -228,36 +216,112 @@ class FSAuthAutofillService : AutofillService() {
             responseBuilder.addDataset(dataset)
         }
 
-        val hasSaveInfo = attachSaveInfo(responseBuilder, parsed)
-        if (candidates.isEmpty() && !hasSaveInfo) {
-            return null
-        }
+        // Always include a vault picker entry so unbound credentials can be selected & bound on first use
+        val pickerDataset = buildPickerDataset(
+            parsed = parsed,
+            hasMatchedCandidates = candidates.isNotEmpty(),
+            inlineRequest = inlineRequest,
+            inlineIndex = candidates.size
+        )
+        responseBuilder.addDataset(pickerDataset)
+
+        attachSaveInfo(responseBuilder, parsed)
         return responseBuilder.build()
+    }
+
+    private fun buildPickerDataset(
+        parsed: ParsedAutofillStructure,
+        hasMatchedCandidates: Boolean,
+        inlineRequest: InlineSuggestionsRequest?,
+        inlineIndex: Int
+    ): Dataset {
+        val title = if (hasMatchedCandidates) "从 FSAuth 选择其他凭证" else "从 FSAuth 选择凭证"
+        val subtitle = if (hasMatchedCandidates) "搜索全部账号并可自动绑定" else "搜索凭证库并绑定当前网站或应用"
+        val presentation = buildDropdownPresentation(this, title, subtitle)
+
+        val pickIntent = AutofillAuthActivity.createPickIntent(
+            context = this,
+            packageName = parsed.packageName,
+            webDomain = parsed.webDomain,
+            usernameIds = parsed.usernameIds,
+            passwordIds = parsed.passwordIds
+        )
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            REQUEST_CODE_PICK,
+            pickIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        )
+
+        val builder = Dataset.Builder(presentation)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && inlineRequest != null) {
+            buildInlinePresentation(
+                context = this,
+                inlineRequest = inlineRequest,
+                index = inlineIndex,
+                title = if (hasMatchedCandidates) "更多凭证" else "选择 FSAuth 凭证",
+                subtitle = if (hasMatchedCandidates) "搜索全部" else "可绑定当前页面",
+                attribution = pendingIntent
+            )?.let { builder.setInlinePresentation(it) }
+        }
+        builder.setAuthentication(pendingIntent.intentSender)
+        parsed.allTargetIds.forEach { id -> builder.setValue(id, null) }
+        return builder.build()
     }
 
     private fun attachSaveInfo(
         responseBuilder: FillResponse.Builder,
         parsed: ParsedAutofillStructure
     ): Boolean {
-        val requiredIds = ArrayList<android.view.autofill.AutofillId>()
-        var saveType = 0
-        parsed.usernameIds.firstOrNull()?.let {
-            requiredIds.add(it)
+        if (parsed.isPaymentOrPinScreen) return false
+        val passwordId = parsed.passwordIds.firstOrNull() ?: return false
+        val usernameId = parsed.usernameIds.firstOrNull()
+
+        val requiredIds = arrayOf(passwordId)
+        var saveType = SaveInfo.SAVE_DATA_TYPE_PASSWORD
+        if (usernameId != null) {
             saveType = saveType or SaveInfo.SAVE_DATA_TYPE_USERNAME
         }
-        parsed.passwordIds.firstOrNull()?.let {
-            requiredIds.add(it)
-            saveType = saveType or SaveInfo.SAVE_DATA_TYPE_PASSWORD
-        }
-        if (requiredIds.isEmpty() || saveType == 0) return false
 
-        val saveInfo = SaveInfo.Builder(saveType, requiredIds.toTypedArray()).build()
-        responseBuilder.setSaveInfo(saveInfo)
+        val saveBuilder = SaveInfo.Builder(saveType, requiredIds)
+        if (usernameId != null) {
+            saveBuilder.setOptionalIds(arrayOf<AutofillId>(usernameId))
+        }
+
+        val resolvedAppLabel = resolveAppLabel(this, parsed.packageName)
+        val target = AutofillBindingHelper.describeTarget(
+            packageName = parsed.packageName,
+            webDomain = parsed.webDomain,
+            resolvedAppLabel = resolvedAppLabel
+        )
+        val customViews = RemoteViews(packageName, R.layout.autofill_save_description).apply {
+            setTextViewText(
+                R.id.autofill_save_target,
+                target?.let { "保存到 FSAuth · ${it.displayLabel}" } ?: "保存账号密码到 FSAuth"
+            )
+            setTextViewText(
+                R.id.autofill_save_caption,
+                "点击保存后可预览编辑标题、账号并加密写入本地凭证库"
+            )
+        }
+        saveBuilder.setCustomDescription(CustomDescription.Builder(customViews).build())
+
+        responseBuilder.setSaveInfo(saveBuilder.build())
         return true
     }
 
     companion object {
         private const val REQUEST_CODE_UNLOCK = 2001
+        private const val REQUEST_CODE_PICK = 2002
+        private const val REQUEST_CODE_SAVE_CONFIRM = 2003
+
+        fun resolveAppLabel(context: Context, packageName: String?): String? {
+            if (packageName.isNullOrBlank()) return null
+            return runCatching {
+                val appInfo = context.packageManager.getApplicationInfo(packageName, 0)
+                context.packageManager.getApplicationLabel(appInfo)?.toString()?.trim()
+            }.getOrNull()?.takeIf { it.isNotEmpty() }
+        }
 
         fun buildDropdownPresentation(
             context: Context,

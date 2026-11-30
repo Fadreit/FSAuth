@@ -37,9 +37,31 @@ class AutoLockController(
     @Volatile
     private var started = false
 
+    @Volatile
+    private var externalPickerSuppressionUntilRealtime: Long = 0L
+
+    /**
+     * Temporarily suppresses background auto-lock while an in-app system document/gallery picker
+     * (SAF OpenDocument / CreateDocument / GetContent) is open so selecting a `.fsauth` backup
+     * does not immediately lock the vault upon leaving the Activity.
+     * Screen-off (`ACTION_SCREEN_OFF`) still locks unconditionally.
+     */
+    fun suppressAutoLockForExternalPicker(windowMillis: Long = DEFAULT_PICKER_GRACE_MILLIS) {
+        externalPickerSuppressionUntilRealtime = SystemClock.elapsedRealtime() + windowMillis
+    }
+
+    fun clearExternalPickerSuppression() {
+        externalPickerSuppressionUntilRealtime = 0L
+    }
+
+    private fun isExternalPickerSuppressed(): Boolean {
+        return SystemClock.elapsedRealtime() <= externalPickerSuppressionUntilRealtime
+    }
+
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                clearExternalPickerSuppression()
                 if (sessionManager.isUnlocked &&
                     (currentOption == AutoLockOption.ON_SCREEN_LOCK || currentOption == AutoLockOption.IMMEDIATE)
                 ) {
@@ -67,6 +89,10 @@ class AutoLockController(
 
     override fun onStop(owner: LifecycleOwner) {
         if (!sessionManager.isUnlocked) return
+        if (isExternalPickerSuppressed()) {
+            backgroundedElapsedRealtime = 0L
+            return
+        }
         backgroundedElapsedRealtime = SystemClock.elapsedRealtime()
         if (currentOption == AutoLockOption.IMMEDIATE) {
             sessionManager.lock()
@@ -74,9 +100,11 @@ class AutoLockController(
     }
 
     override fun onStart(owner: LifecycleOwner) {
+        val wasSuppressed = isExternalPickerSuppressed()
+        clearExternalPickerSuppression()
         val bgTime = backgroundedElapsedRealtime
         backgroundedElapsedRealtime = 0L
-        if (!sessionManager.isUnlocked || bgTime <= 0L) return
+        if (wasSuppressed || !sessionManager.isUnlocked || bgTime <= 0L) return
 
         val timeout = currentOption.timeoutMillis
         if (timeout >= 0L) {
@@ -85,5 +113,9 @@ class AutoLockController(
                 sessionManager.lock()
             }
         }
+    }
+
+    companion object {
+        private const val DEFAULT_PICKER_GRACE_MILLIS = 3L * 60L * 1000L // 3 minutes
     }
 }

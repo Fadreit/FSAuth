@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="autofill_card_bg">#FFFFFFFF</color>
+    <color name="autofill_card_stroke">#1A0F172A</color>
+    <color name="autofill_title_text">#FF111318</color>
+    <color name="autofill_subtitle_text">#FF5A6273</color>
+    <color name="autofill_badge_bg">#14059669</color>
+    <color name="autofill_badge_text">#FF059669</color>
+</resources>

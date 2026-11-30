@@ -16,9 +16,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,20 +29,41 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.fsauth.app.ui.components.FSAuthBrandIcon
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.fsauth.app.ui.components.FSAuthHeroLogo
 import com.fsauth.app.ui.theme.FSAuthTheme
+import kotlinx.coroutines.delay
 
 @Composable
 fun LockScreen(
     biometricEnabled: Boolean,
     errorMessage: String? = null,
     isUnlocking: Boolean = false,
+    autoTriggerBiometricKey: Int = 0,
     onUnlockWithPassword: (String) -> Unit,
     onUnlockWithBiometric: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = FSAuthTheme.colors
+    val lifecycleOwner = LocalLifecycleOwner.current
     var masterPassword by remember { mutableStateOf("") }
+    var lastAutoTriggeredKey by remember { mutableIntStateOf(0) }
+    val latestUnlockWithBiometric by rememberUpdatedState(onUnlockWithBiometric)
+
+    LaunchedEffect(biometricEnabled, autoTriggerBiometricKey, isUnlocking) {
+        if (!biometricEnabled || isUnlocking || autoTriggerBiometricKey <= 0) return@LaunchedEffect
+        if (autoTriggerBiometricKey == lastAutoTriggeredKey) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (autoTriggerBiometricKey != lastAutoTriggeredKey) {
+                lastAutoTriggeredKey = autoTriggerBiometricKey
+                // Brief frame delay so the window finishes gaining focus before BiometricPrompt appears
+                delay(120L)
+                latestUnlockWithBiometric()
+            }
+        }
+    }
 
     Box(
         modifier = modifier
@@ -53,21 +77,13 @@ fun LockScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            FSAuthBrandIcon(size = 58.dp, cornerRadius = 17.dp)
+            FSAuthHeroLogo(emblemHeight = 72.dp, wordmarkSize = 26.sp)
 
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = "FSAuth",
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.textPrimary
-                )
-                Text(
-                    text = "输入主密码解锁",
-                    fontSize = 12.5.sp,
-                    color = colors.textSecondary
-                )
-            }
+            Text(
+                text = "输入主密码解锁",
+                fontSize = 13.sp,
+                color = colors.textSecondary
+            )
 
             OutlinedTextField(
                 value = masterPassword,

@@ -4,13 +4,19 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- Top padlock shackle (rounded arch sliced parallel to hexagon roof) -->
     <path
-        android:fillColor="#2EFFFFFF"
-        android:pathData="M54,24L78,34.5V52.5C78,68 67.8,80.5 54,85C40.2,80.5 30,68 30,52.5V34.5L54,24Z"
-        android:strokeWidth="4.2"
-        android:strokeColor="#F5FFFFFF"
-        android:strokeLineJoin="round" />
+        android:fillColor="#FF0D0F12"
+        android:pathData="M36.3,44.0 V33.0 A10.5,10.5 0 0,1 46.8,22.5 H61.2 A10.5,10.5 0 0,1 71.7,33.0 V44.0 L65.4,40.2 V33.0 A4.2,4.2 0 0,0 61.2,28.8 H46.8 A4.2,4.2 0 0,0 42.6,33.0 V40.2 Z" />
+
+    <!-- Isometric hexagonal FS body -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M54,41C50.13,41 47,44.13 47,48C47,50.74 48.57,53.11 50.86,54.25L49.1,65H58.9L57.14,54.25C59.43,53.11 61,50.74 61,48C61,44.13 57.87,41 54,41Z" />
+        android:fillColor="#FF0D0F12"
+        android:pathData="M54.0,36.3 L78.6,51.2 V61.4 L72.0,57.4 V54.9 L57.3,46.0 V53.9 L78.6,66.8 V74.2 L54.0,85.5 L39.0,78.6 V71.3 L54.0,78.2 L70.95,69.85 L50.7,57.6 V46.0 L36.0,54.9 V64.0 L48.0,56.7 V64.2 L36.0,71.5 V77.2 L29.4,74.2 V51.2 Z" />
+
+    <!-- Center coral-red rounded square core -->
+    <path
+        android:fillColor="#FFDD5241"
+        android:pathData="M51.7,65.3 H56.3 A0.8,0.8 0 0,1 57.1,66.1 V70.7 A0.8,0.8 0 0,1 56.3,71.5 H51.7 A0.8,0.8 0 0,1 50.9,70.7 V66.1 A0.8,0.8 0 0,1 51.7,65.3 Z" />
 </vector>

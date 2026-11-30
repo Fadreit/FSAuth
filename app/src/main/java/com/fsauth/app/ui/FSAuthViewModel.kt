@@ -11,6 +11,7 @@ import com.fsauth.app.crypto.VaultSessionManager
 import com.fsauth.app.crypto.VaultSessionState
 import com.fsauth.app.data.local.DataStoreLocalSettingsStore
 import com.fsauth.app.data.local.LocalSettingsStore
+import com.fsauth.app.data.repository.PasskeyRepository
 import com.fsauth.app.data.repository.VaultItemDraft
 import com.fsauth.app.data.repository.VaultRepository
 import com.fsauth.app.data.transfer.DuplicateStrategy
@@ -21,11 +22,13 @@ import com.fsauth.app.data.transfer.TransferManager
 import com.fsauth.app.domain.model.AppThemeMode
 import com.fsauth.app.domain.model.AutoLockOption
 import com.fsauth.app.domain.model.ClipboardClearOption
+import com.fsauth.app.domain.model.PasskeyCredential
 import com.fsauth.app.domain.model.SecuritySettings
 import com.fsauth.app.domain.model.VaultItem
 import com.fsauth.app.domain.model.VaultItemType
 import com.fsauth.app.domain.util.PasswordGenConfig
 import com.fsauth.app.domain.util.PasswordGenerator
+import com.fsauth.app.service.AutoLockController
 import com.fsauth.app.service.ClipboardSecurityManager
 import com.fsauth.app.service.OfflineQrDecoder
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -58,6 +61,8 @@ sealed interface ActiveSheet {
     data class Detail(val itemId: String) : ActiveSheet
     data class Create(val initialType: VaultItemType, val prefillTotp: String = "") : ActiveSheet
     data class Edit(val itemId: String) : ActiveSheet
+    data class PasskeyDetail(val credentialId: String) : ActiveSheet
+    data object CreatePasskey : ActiveSheet
     data object Generator : ActiveSheet
     data class ImportExport(val initialTab: Int = 0) : ActiveSheet
     data object PlaintextExport : ActiveSheet
@@ -76,6 +81,7 @@ data class FSAuthUiState(
     val activeTab: MainTab = MainTab.VAULT,
     val settings: SecuritySettings = SecuritySettings(),
     val vaultItems: List<VaultItem> = emptyList(),
+    val passkeys: List<PasskeyCredential> = emptyList(),
     val trashItems: List<VaultItem> = emptyList(),
     val vaultSearchQuery: String = "",
     val vaultFilterKey: String = "all",
@@ -89,10 +95,13 @@ data class FSAuthUiState(
     val isAuthBusy: Boolean = false,
     val isVaultInitialized: Boolean = false,
     val lockErrorMessage: String? = null,
+    val isLockPolicyReady: Boolean = false,
+    val autoBiometricTriggerId: Int = 0,
     val periodicMasterCheckRequired: Boolean = false,
     val biometricHardwareEnrolled: Boolean = false,
     val importPreview: ImportPreview? = null,
     val transferBusy: Boolean = false,
+    val transferError: String? = null,
     val snackbarMessage: String? = null
 )
 
@@ -101,9 +110,11 @@ class FSAuthViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val sessionManager: VaultSessionManager,
     private val repository: VaultRepository,
+    private val passkeyRepository: PasskeyRepository,
     private val settingsStore: LocalSettingsStore,
     private val transferManager: TransferManager,
-    private val clipboardSecurityManager: ClipboardSecurityManager
+    private val clipboardSecurityManager: ClipboardSecurityManager,
+    private val autoLockController: AutoLockController
 ) : ViewModel() {
 
     private val initialScene = when (sessionManager.sessionState.value) {
@@ -112,9 +123,13 @@ class FSAuthViewModel @Inject constructor(
         VaultSessionState.UNLOCKED -> AppScene.MAIN
     }
 
+    @Volatile
+    private var suppressNextAutoBiometric = false
+
     private val _uiState = MutableStateFlow(
         FSAuthUiState(
             scene = initialScene,
+            autoBiometricTriggerId = if (initialScene == AppScene.LOCK) 1 else 0,
             isVaultInitialized = sessionManager.isVaultInitialized(),
             biometricHardwareEnrolled = sessionManager.hasBiometricEnrolled()
         )
@@ -135,32 +150,45 @@ class FSAuthViewModel @Inject constructor(
             sessionManager.sessionState.collect { sessionState ->
                 when (sessionState) {
                     VaultSessionState.UNINITIALIZED -> {
+                        suppressNextAutoBiometric = false
                         _uiState.update {
                             it.copy(
                                 scene = AppScene.ONBOARDING,
                                 vaultItems = emptyList(),
+                                passkeys = emptyList(),
                                 trashItems = emptyList(),
                                 importPreview = null,
+                                transferError = null,
                                 activeSheet = null
                             )
                         }
                     }
                     VaultSessionState.LOCKED -> {
+                        val shouldAutoPrompt = !suppressNextAutoBiometric
+                        suppressNextAutoBiometric = false
                         // Immediately wipe plaintext lists from ViewModel memory upon lock
                         _uiState.update {
                             it.copy(
                                 scene = AppScene.LOCK,
                                 vaultItems = emptyList(),
+                                passkeys = emptyList(),
                                 trashItems = emptyList(),
                                 importPreview = null,
+                                transferError = null,
                                 fabExpanded = false,
                                 activeSheet = null,
-                                biometricHardwareEnrolled = sessionManager.hasBiometricEnrolled()
+                                biometricHardwareEnrolled = sessionManager.hasBiometricEnrolled(),
+                                autoBiometricTriggerId = if (shouldAutoPrompt) {
+                                    it.autoBiometricTriggerId + 1
+                                } else {
+                                    it.autoBiometricTriggerId
+                                }
                             )
                         }
                         refreshPeriodicCheckFlag(_uiState.value.settings)
                     }
                     VaultSessionState.UNLOCKED -> {
+                        suppressNextAutoBiometric = false
                         val onboardingDone = settingsStore.isOnboardingCompleted()
                         _uiState.update {
                             it.copy(
@@ -203,6 +231,7 @@ class FSAuthViewModel @Inject constructor(
         )
         _uiState.update {
             it.copy(
+                isLockPolicyReady = true,
                 periodicMasterCheckRequired = required,
                 lockErrorMessage = if (required && it.scene == AppScene.LOCK && it.lockErrorMessage == null) {
                     "为防止遗忘，请重新输入主密码进行确认"
@@ -219,11 +248,12 @@ class FSAuthViewModel @Inject constructor(
                 repository.purgeExpiredTrash()
                 repository.refreshSearchIndex()
                 val active = repository.getActiveItems()
+                val passkeys = passkeyRepository.getAllPasskeys()
                 val trash = repository.getTrashItems()
-                active to trash
-            }.onSuccess { (active, trash) ->
+                Triple(active, passkeys, trash)
+            }.onSuccess { (active, passkeys, trash) ->
                 _uiState.update {
-                    it.copy(vaultItems = active, trashItems = trash)
+                    it.copy(vaultItems = active, passkeys = passkeys, trashItems = trash)
                 }
             }
         }
@@ -413,7 +443,19 @@ class FSAuthViewModel @Inject constructor(
     }
 
     fun lockVault() {
+        suppressNextAutoBiometric = true
         sessionManager.lock()
+    }
+
+    fun onReturnedToForeground() {
+        val state = _uiState.value
+        if (state.scene == AppScene.LOCK) {
+            _uiState.update { it.copy(autoBiometricTriggerId = it.autoBiometricTriggerId + 1) }
+        }
+    }
+
+    fun prepareForExternalPicker() {
+        autoLockController.suppressAutoLockForExternalPicker()
     }
 
     // ---- Navigation & UI state ----
@@ -428,16 +470,23 @@ class FSAuthViewModel @Inject constructor(
 
     fun openSheet(sheet: ActiveSheet) {
         _uiState.update {
+            val refreshedPreview = if (sheet is ActiveSheet.Create || sheet is ActiveSheet.Generator) {
+                PasswordGenerator.generate(it.genConfig)
+            } else {
+                it.genPreview
+            }
             it.copy(
                 activeSheet = sheet,
                 fabExpanded = false,
+                transferError = null,
+                genPreview = refreshedPreview,
                 importPreview = if (sheet is ActiveSheet.ImportExport) it.importPreview else null
             )
         }
     }
 
     fun closeSheet() {
-        _uiState.update { it.copy(activeSheet = null, importPreview = null) }
+        _uiState.update { it.copy(activeSheet = null, importPreview = null, transferError = null) }
     }
 
     fun updateVaultSearch(query: String) {
@@ -652,28 +701,32 @@ class FSAuthViewModel @Inject constructor(
 
     fun exportEncryptedBackupToUri(uri: Uri, rawBackupPassword: String) {
         if (rawBackupPassword.isEmpty()) {
-            showMessage("请输入加密备份密码")
+            _uiState.update { it.copy(transferError = "请输入加密备份密码") }
             return
         }
-        _uiState.update { it.copy(transferBusy = true) }
+        _uiState.update { it.copy(transferBusy = true, transferError = null) }
         viewModelScope.launch {
             val chars = rawBackupPassword.toCharArray()
-            val result = try {
-                val out = appContext.contentResolver.openOutputStream(uri)
-                    ?: return@launch run {
-                        _uiState.update { it.copy(transferBusy = false) }
-                        showMessage("无法写入所选文件位置")
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    runCatching {
+                        val out = appContext.contentResolver.openOutputStream(uri, "wt")
+                            ?: appContext.contentResolver.openOutputStream(uri)
+                            ?: throw IllegalStateException("无法写入所选文件位置")
+                        transferManager.exportEncrypted(out, chars).getOrThrow()
                     }
-                transferManager.exportEncrypted(out, chars)
-            } finally {
-                MemoryWiper.wipe(chars)
+                } finally {
+                    MemoryWiper.wipe(chars)
+                }
             }
             _uiState.update { it.copy(transferBusy = false) }
             result.onSuccess { count ->
                 closeSheet()
                 showMessage("已导出加密备份（共 $count 条记录）")
             }.onFailure { err ->
-                showMessage("导出失败：${err.message.orEmpty()}")
+                val msg = "导出失败：${err.message.orEmpty()}"
+                _uiState.update { it.copy(transferError = msg) }
+                showMessage(msg)
             }
         }
     }
@@ -684,28 +737,32 @@ class FSAuthViewModel @Inject constructor(
         rawMasterPassword: String
     ) {
         if (rawMasterPassword.isEmpty()) {
-            showMessage("请先输入主密码进行二次验证")
+            _uiState.update { it.copy(transferError = "请先输入主密码进行二次验证") }
             return
         }
-        _uiState.update { it.copy(transferBusy = true) }
+        _uiState.update { it.copy(transferBusy = true, transferError = null) }
         viewModelScope.launch {
             val chars = rawMasterPassword.toCharArray()
-            val result = try {
-                val out = appContext.contentResolver.openOutputStream(uri)
-                    ?: return@launch run {
-                        _uiState.update { it.copy(transferBusy = false) }
-                        showMessage("无法写入所选文件位置")
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    runCatching {
+                        val out = appContext.contentResolver.openOutputStream(uri, "wt")
+                            ?: appContext.contentResolver.openOutputStream(uri)
+                            ?: throw IllegalStateException("无法写入所选文件位置")
+                        transferManager.exportPlaintext(out, format, chars).getOrThrow()
                     }
-                transferManager.exportPlaintext(out, format, chars)
-            } finally {
-                MemoryWiper.wipe(chars)
+                } finally {
+                    MemoryWiper.wipe(chars)
+                }
             }
             _uiState.update { it.copy(transferBusy = false) }
             result.onSuccess { count ->
                 closeSheet()
                 showMessage("已导出明文 ${format.extension.uppercase()}（共 $count 条），迁移后请及时删除")
             }.onFailure { err ->
-                showMessage(err.message ?: "明文导出失败")
+                val msg = err.message ?: "明文导出失败"
+                _uiState.update { it.copy(transferError = msg) }
+                showMessage(msg)
             }
         }
     }
@@ -715,41 +772,54 @@ class FSAuthViewModel @Inject constructor(
         format: ImportSourceFormat,
         rawBackupPassword: String = ""
     ) {
-        _uiState.update { it.copy(transferBusy = true) }
+        _uiState.update { it.copy(transferBusy = true, transferError = null) }
         viewModelScope.launch {
             val chars = rawBackupPassword.takeIf { it.isNotEmpty() }?.toCharArray()
-            val result = try {
-                val input = appContext.contentResolver.openInputStream(uri)
-                    ?: return@launch run {
-                        _uiState.update { it.copy(transferBusy = false) }
-                        showMessage("无法读取所选文件")
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    runCatching {
+                        val input = appContext.contentResolver.openInputStream(uri)
+                            ?: throw IllegalStateException("无法读取所选文件，请重新选择")
+                        transferManager.previewImport(format, input, chars).getOrThrow()
                     }
-                transferManager.previewImport(format, input, chars)
-            } finally {
-                MemoryWiper.wipe(chars)
+                } finally {
+                    MemoryWiper.wipe(chars)
+                }
             }
             _uiState.update { it.copy(transferBusy = false) }
             result.onSuccess { preview ->
-                _uiState.update { it.copy(importPreview = preview) }
-                if (preview.totalCount == 0) {
-                    showMessage("文件中未解析到可导入的凭证记录")
+                _uiState.update {
+                    it.copy(
+                        importPreview = preview,
+                        transferError = if (preview.totalCount == 0) {
+                            "文件中未解析到可导入的凭证记录"
+                        } else {
+                            null
+                        }
+                    )
                 }
             }.onFailure { err ->
-                showMessage(err.message ?: "解析导入文件失败")
+                val msg = err.message ?: "解析导入文件失败"
+                _uiState.update { it.copy(importPreview = null, transferError = msg) }
+                showMessage(msg)
             }
         }
     }
 
     fun clearImportPreview() {
-        _uiState.update { it.copy(importPreview = null) }
+        _uiState.update { it.copy(importPreview = null, transferError = null) }
+    }
+
+    fun clearTransferError() {
+        _uiState.update { it.copy(transferError = null) }
     }
 
     fun commitImport(strategy: DuplicateStrategy) {
         val preview = _uiState.value.importPreview ?: run {
-            showMessage("请先选择要导入的文件")
+            _uiState.update { it.copy(transferError = "请先选择并解析要导入的文件") }
             return
         }
-        _uiState.update { it.copy(transferBusy = true) }
+        _uiState.update { it.copy(transferBusy = true, transferError = null) }
         viewModelScope.launch {
             val result = transferManager.commitImport(preview, strategy)
             _uiState.update { it.copy(transferBusy = false) }
@@ -758,7 +828,9 @@ class FSAuthViewModel @Inject constructor(
                 loadUnlockedVaultData()
                 showMessage("导入完成，写入 $imported 条记录")
             }.onFailure { err ->
-                showMessage("导入失败，现有数据未受影响：${err.message.orEmpty()}")
+                val msg = "导入失败，现有数据未受影响：${err.message.orEmpty()}"
+                _uiState.update { it.copy(transferError = msg) }
+                showMessage(msg)
             }
         }
     }
@@ -775,9 +847,46 @@ class FSAuthViewModel @Inject constructor(
         }
     }
 
+    fun updateGeneratorPreview(rawValue: String) {
+        _uiState.update { state ->
+            state.copy(genPreview = rawValue.replace("\n", "").replace("\r", ""))
+        }
+    }
+
     fun regeneratePassword() {
         _uiState.update { state ->
             state.copy(genPreview = PasswordGenerator.generate(state.genConfig))
+        }
+    }
+
+    // ---- Local Passkeys ----
+
+    fun createLocalPasskey(rpId: String, rpName: String, userName: String) {
+        viewModelScope.launch {
+            runCatching {
+                passkeyRepository.createLocalPasskey(rpId = rpId, rpName = rpName, userName = userName)
+            }.onSuccess { created ->
+                closeSheet()
+                loadUnlockedVaultData()
+                showMessage("已在本地创建「${created.rpName}」通行密钥")
+            }.onFailure { err ->
+                showMessage("创建通行密钥失败：${err.message.orEmpty()}")
+            }
+        }
+    }
+
+    fun deletePasskey(credentialId: String) {
+        val target = _uiState.value.passkeys.find { it.credentialId == credentialId }
+        viewModelScope.launch {
+            runCatching {
+                passkeyRepository.deletePasskey(credentialId)
+            }.onSuccess {
+                closeSheet()
+                loadUnlockedVaultData()
+                showMessage("已删除「${target?.rpName ?: "通行密钥"}」")
+            }.onFailure { err ->
+                showMessage("删除失败：${err.message.orEmpty()}")
+            }
         }
     }
 

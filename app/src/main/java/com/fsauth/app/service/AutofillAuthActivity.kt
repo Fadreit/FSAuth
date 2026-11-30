@@ -6,7 +6,6 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.service.autofill.Dataset
-import android.service.autofill.FillResponse
 import android.view.WindowManager
 import android.view.autofill.AutofillId
 import android.view.autofill.AutofillManager
@@ -28,8 +27,12 @@ import com.fsauth.app.crypto.TotpEngine
 import com.fsauth.app.crypto.VaultSessionManager
 import com.fsauth.app.data.local.DataStoreLocalSettingsStore
 import com.fsauth.app.data.local.LocalSettingsStore
+import com.fsauth.app.data.repository.VaultItemDraft
 import com.fsauth.app.data.repository.VaultRepository
 import com.fsauth.app.domain.model.VaultItem
+import com.fsauth.app.domain.model.VaultItemType
+import com.fsauth.app.ui.autofill.AutofillPickerSheet
+import com.fsauth.app.ui.autofill.AutofillSaveConfirmSheet
 import com.fsauth.app.ui.lock.LockScreen
 import com.fsauth.app.ui.theme.FSAuthTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -39,11 +42,12 @@ import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 /**
- * Handles two Autofill authentication flows seamlessly:
- * 1. `MODE_FILL_WITH_TOTP`: Vault is already unlocked; copies the bound 2FA code (with <=3s
- *    next-cycle awareness) to sensitive clipboard and immediately returns the filled [Dataset].
- * 2. `MODE_UNLOCK_AND_FILL`: Vault is locked; prompts master password or biometrics, unlocks
- *    SQLCipher, queries matching candidates, and returns the [FillResponse] to Android Autofill.
+ * Unified overlay Activity backing four Autofill flows:
+ * 1. `MODE_FILL_WITH_TOTP`: Vault unlocked; copies bound 2FA code (<=3s next-cycle aware) and fills immediately.
+ * 2. `MODE_UNLOCK_AND_FILL`: Vault locked; unlocks via biometric/master password, fills single match or opens Picker.
+ * 3. `MODE_PICK_AND_FILL`: Vault unlocked; opens ranked Picker with automatic first-use binding confirmation.
+ * 4. `MODE_SAVE_CONFIRM`: Triggered via SaveCallback.onSuccess(IntentSender); unlocks if needed and displays
+ *    our Material 3 Save/Update Confirmation bottom sheet.
  */
 @AndroidEntryPoint
 class AutofillAuthActivity : FragmentActivity() {
@@ -60,6 +64,12 @@ class AutofillAuthActivity : FragmentActivity() {
     @Inject
     lateinit var clipboardManager: ClipboardSecurityManager
 
+    private enum class OverlayStage {
+        LOCK,
+        PICKER,
+        SAVE_CONFIRM
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.setFlags(
@@ -70,6 +80,8 @@ class AutofillAuthActivity : FragmentActivity() {
         val mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_UNLOCK_AND_FILL
         val usernameIds = getParcelableIdList(EXTRA_USERNAME_IDS)
         val passwordIds = getParcelableIdList(EXTRA_PASSWORD_IDS)
+        val targetPackage = intent.getStringExtra(EXTRA_TARGET_PACKAGE)
+        val targetDomain = intent.getStringExtra(EXTRA_TARGET_DOMAIN)
 
         if (mode == MODE_FILL_WITH_TOTP) {
             val itemId = intent.getStringExtra(EXTRA_ITEM_ID)
@@ -82,9 +94,14 @@ class AutofillAuthActivity : FragmentActivity() {
             return
         }
 
-        // MODE_UNLOCK_AND_FILL
-        val targetPackage = intent.getStringExtra(EXTRA_TARGET_PACKAGE)
-        val targetDomain = intent.getStringExtra(EXTRA_TARGET_DOMAIN)
+        val resolvedAppLabel = FSAuthAutofillService.resolveAppLabel(this, targetPackage)
+        val targetDescriptor = AutofillBindingHelper.describeTarget(
+            packageName = targetPackage,
+            webDomain = targetDomain,
+            resolvedAppLabel = resolvedAppLabel
+        )
+        val saveUsername = intent.getStringExtra(EXTRA_SAVE_USERNAME).orEmpty()
+        val savePassword = intent.getStringExtra(EXTRA_SAVE_PASSWORD).orEmpty()
 
         lifecycleScope.launch {
             val settings = settingsStore.load()
@@ -100,61 +117,317 @@ class AutofillAuthActivity : FragmentActivity() {
                 sessionManager.hasBiometricEnrolled() &&
                 !forceMasterCheck
 
+            val initialStage = when {
+                !sessionManager.isUnlocked -> OverlayStage.LOCK
+                mode == MODE_SAVE_CONFIRM -> OverlayStage.SAVE_CONFIRM
+                else -> OverlayStage.PICKER
+            }
+
+            var initialPickerItems: List<VaultItem> = emptyList()
+            var initialExistingSaveMatch: VaultItem? = null
+
+            if (initialStage == OverlayStage.PICKER) {
+                initialPickerItems = loadRankedLoginItems(targetPackage, targetDomain, resolvedAppLabel)
+            } else if (initialStage == OverlayStage.SAVE_CONFIRM) {
+                val lookup = resolveExistingSaveMatch(targetPackage, targetDomain, saveUsername, savePassword)
+                if (lookup.isExactDuplicate) {
+                    Toast.makeText(this@AutofillAuthActivity, "FSAuth 中已保存相同账号与密码", Toast.LENGTH_SHORT).show()
+                    setResult(Activity.RESULT_OK)
+                    finish()
+                    return@launch
+                }
+                initialExistingSaveMatch = lookup.existingItem
+            }
+
+            val suggestedTitle = AutofillBindingHelper.suggestCredentialTitle(
+                packageName = targetPackage,
+                webDomain = targetDomain,
+                resolvedAppLabel = resolvedAppLabel
+            )
+
             setContent {
+                var stage by remember { mutableStateOf(initialStage) }
+                var pickerItems by remember { mutableStateOf(initialPickerItems) }
+                var existingSaveMatch by remember { mutableStateOf(initialExistingSaveMatch) }
                 var errorMessage by remember {
                     mutableStateOf(
                         if (forceMasterCheck) "为防止遗忘，请重新输入主密码进行确认" else null
                     )
                 }
-                var isUnlocking by remember { mutableStateOf(false) }
+                var isBusy by remember { mutableStateOf(false) }
+
+                fun onUnlockedTransition() {
+                    lifecycleScope.launch {
+                        repository.refreshSearchIndex()
+                        if (mode == MODE_SAVE_CONFIRM) {
+                            val lookup = resolveExistingSaveMatch(targetPackage, targetDomain, saveUsername, savePassword)
+                            if (lookup.isExactDuplicate) {
+                                Toast.makeText(
+                                    this@AutofillAuthActivity,
+                                    "FSAuth 中已保存相同账号与密码",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                setResult(Activity.RESULT_OK)
+                                finish()
+                                return@launch
+                            }
+                            existingSaveMatch = lookup.existingItem
+                            stage = OverlayStage.SAVE_CONFIRM
+                            return@launch
+                        }
+
+                        // MODE_UNLOCK_AND_FILL or MODE_PICK_AND_FILL
+                        val candidates = repository.findAutofillCandidates(targetPackage, targetDomain)
+                        if (mode == MODE_UNLOCK_AND_FILL && candidates.size == 1) {
+                            completeFillForItem(
+                                item = candidates.first(),
+                                bindToTarget = false,
+                                targetPackage = targetPackage,
+                                targetDomain = targetDomain,
+                                targetDescriptor = targetDescriptor,
+                                usernameIds = usernameIds,
+                                passwordIds = passwordIds
+                            )
+                        } else {
+                            pickerItems = loadRankedLoginItems(targetPackage, targetDomain, resolvedAppLabel)
+                            stage = OverlayStage.PICKER
+                        }
+                    }
+                }
 
                 FSAuthTheme(themeMode = settings.themeMode) {
-                    LockScreen(
-                        biometricEnabled = canUseBiometric,
-                        errorMessage = errorMessage,
-                        isUnlocking = isUnlocking,
-                        onUnlockWithPassword = { rawPassword ->
-                            isUnlocking = true
-                            errorMessage = null
-                            lifecycleScope.launch {
-                                val chars = rawPassword.toCharArray()
-                                val result = withContext(Dispatchers.Default) {
-                                    runCatching {
-                                        sessionManager.unlockWithMasterPassword(chars)
-                                    }.also {
-                                        MemoryWiper.wipe(chars)
+                    when (stage) {
+                        OverlayStage.LOCK -> LockScreen(
+                            biometricEnabled = canUseBiometric,
+                            errorMessage = errorMessage,
+                            isUnlocking = isBusy,
+                            autoTriggerBiometricKey = if (canUseBiometric) 1 else 0,
+                            onUnlockWithPassword = { rawPassword ->
+                                isBusy = true
+                                errorMessage = null
+                                lifecycleScope.launch {
+                                    val chars = rawPassword.toCharArray()
+                                    val result = withContext(Dispatchers.Default) {
+                                        runCatching {
+                                            sessionManager.unlockWithMasterPassword(chars)
+                                        }.also {
+                                            MemoryWiper.wipe(chars)
+                                        }
+                                    }
+                                    isBusy = false
+                                    result.onSuccess {
+                                        settingsStore.recordMasterPasswordVerified(
+                                            System.currentTimeMillis(),
+                                            bootCount
+                                        )
+                                        onUnlockedTransition()
+                                    }.onFailure { err ->
+                                        errorMessage = if (err is InvalidMasterPasswordException) {
+                                            "主密码错误，请重试"
+                                        } else {
+                                            "解锁失败：${err.message.orEmpty()}"
+                                        }
                                     }
                                 }
-                                isUnlocking = false
-                                result.onSuccess {
-                                    settingsStore.recordMasterPasswordVerified(
-                                        System.currentTimeMillis(),
-                                        bootCount
-                                    )
-                                    completeUnlockedAutofill(targetPackage, targetDomain, usernameIds, passwordIds)
-                                }.onFailure { err ->
-                                    errorMessage = if (err is InvalidMasterPasswordException) {
-                                        "主密码错误，请重试"
-                                    } else {
-                                        "解锁失败：${err.message.orEmpty()}"
-                                    }
-                                }
+                            },
+                            onUnlockWithBiometric = {
+                                triggerBiometricUnlock(
+                                    onSuccess = { onUnlockedTransition() },
+                                    onError = { msg -> errorMessage = msg }
+                                )
                             }
-                        },
-                        onUnlockWithBiometric = {
-                            triggerBiometricUnlock(
-                                onSuccess = {
-                                    lifecycleScope.launch {
-                                        completeUnlockedAutofill(targetPackage, targetDomain, usernameIds, passwordIds)
+                        )
+
+                        OverlayStage.PICKER -> AutofillPickerSheet(
+                            items = pickerItems,
+                            targetPackage = targetPackage,
+                            targetDomain = targetDomain,
+                            targetDescriptor = targetDescriptor,
+                            matchesSearch = repository::matchesSearch,
+                            onFillItem = { item, bindToTarget ->
+                                lifecycleScope.launch {
+                                    completeFillForItem(
+                                        item = item,
+                                        bindToTarget = bindToTarget,
+                                        targetPackage = targetPackage,
+                                        targetDomain = targetDomain,
+                                        targetDescriptor = targetDescriptor,
+                                        usernameIds = usernameIds,
+                                        passwordIds = passwordIds
+                                    )
+                                }
+                            },
+                            onDismiss = {
+                                setResult(Activity.RESULT_CANCELED)
+                                finish()
+                            }
+                        )
+
+                        OverlayStage.SAVE_CONFIRM -> AutofillSaveConfirmSheet(
+                            initialTitle = suggestedTitle,
+                            initialUsername = saveUsername,
+                            initialPassword = savePassword,
+                            targetPackage = targetPackage,
+                            targetDomain = targetDomain,
+                            targetDescriptor = targetDescriptor,
+                            existingMatch = existingSaveMatch,
+                            isSaving = isBusy,
+                            onConfirmSave = { editedTitle, editedUsername, editedPassword, updateExistingId ->
+                                isBusy = true
+                                lifecycleScope.launch {
+                                    val result = runCatching {
+                                        val cleanDomain = targetDomain?.trim().orEmpty()
+                                        val cleanPkg = targetPackage?.trim().orEmpty()
+                                        val existing = updateExistingId?.let { repository.getItemById(it) }
+                                        val nextUrl = if (cleanDomain.isNotEmpty()) {
+                                            "https://${com.fsauth.app.data.repository.DomainMatcher.extractHost(cleanDomain).ifBlank { cleanDomain }}"
+                                        } else {
+                                            existing?.url.orEmpty()
+                                        }
+                                        val nextPkg = if (cleanDomain.isEmpty() && cleanPkg.isNotEmpty()) {
+                                            cleanPkg
+                                        } else {
+                                            existing?.packageName.orEmpty()
+                                        }
+                                        val nextTags = existing?.tags?.takeIf { it.isNotEmpty() } ?: listOf("自动填充")
+                                        repository.saveItem(
+                                            VaultItemDraft(
+                                                id = existing?.id,
+                                                type = VaultItemType.LOGIN,
+                                                title = editedTitle.ifBlank { suggestedTitle },
+                                                username = editedUsername,
+                                                password = editedPassword,
+                                                url = nextUrl,
+                                                packageName = nextPkg,
+                                                totpSecret = existing?.totpSecret.orEmpty(),
+                                                noteContent = existing?.noteContent.orEmpty(),
+                                                tags = nextTags,
+                                                starred = existing?.starred ?: false,
+                                                brandKey = existing?.brandKey?.takeIf { it.isNotBlank() }
+                                            )
+                                        )
                                     }
-                                },
-                                onError = { msg -> errorMessage = msg }
-                            )
-                        }
-                    )
+                                    isBusy = false
+                                    result.onSuccess { saved ->
+                                        val msg = if (updateExistingId != null) {
+                                            "已更新「${saved.title}」的密码"
+                                        } else {
+                                            "已加密保存「${saved.title}」到 FSAuth"
+                                        }
+                                        Toast.makeText(this@AutofillAuthActivity, msg, Toast.LENGTH_SHORT).show()
+                                        setResult(Activity.RESULT_OK)
+                                        finish()
+                                    }.onFailure {
+                                        Toast.makeText(this@AutofillAuthActivity, "保存凭证失败，请重试", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            onDismiss = {
+                                setResult(Activity.RESULT_CANCELED)
+                                finish()
+                            }
+                        )
+                    }
                 }
             }
         }
+    }
+
+    private data class ExistingSaveLookup(
+        val existingItem: VaultItem?,
+        val isExactDuplicate: Boolean
+    )
+
+    private suspend fun resolveExistingSaveMatch(
+        targetPackage: String?,
+        targetDomain: String?,
+        username: String,
+        password: String
+    ): ExistingSaveLookup {
+        val candidates = repository.findAutofillCandidates(targetPackage, targetDomain)
+        if (candidates.isEmpty()) return ExistingSaveLookup(null, false)
+        val cleanUser = username.trim()
+        val matched = when {
+            cleanUser.isNotEmpty() -> candidates.firstOrNull {
+                it.username.equals(cleanUser, ignoreCase = true)
+            }
+            candidates.size == 1 -> candidates.first()
+            else -> null
+        } ?: return ExistingSaveLookup(null, false)
+
+        val exactDup = matched.password == password &&
+            (cleanUser.isEmpty() || matched.username.equals(cleanUser, ignoreCase = true))
+        return ExistingSaveLookup(matched, exactDup)
+    }
+
+    private suspend fun loadRankedLoginItems(
+        targetPackage: String?,
+        targetDomain: String?,
+        resolvedAppLabel: String?
+    ): List<VaultItem> {
+        repository.refreshSearchIndex()
+        val logins = repository.getActiveItems().filter { it.type == VaultItemType.LOGIN }
+        return AutofillBindingHelper.rankForPicker(
+            items = logins,
+            packageName = targetPackage,
+            webDomain = targetDomain,
+            resolvedAppLabel = resolvedAppLabel
+        )
+    }
+
+    private suspend fun completeFillForItem(
+        item: VaultItem,
+        bindToTarget: Boolean,
+        targetPackage: String?,
+        targetDomain: String?,
+        targetDescriptor: AutofillBindingHelper.TargetDescriptor?,
+        usernameIds: List<AutofillId>,
+        passwordIds: List<AutofillId>
+    ) {
+        val finalItem = if (bindToTarget) {
+            runCatching {
+                repository.bindAutofillTarget(item.id, targetPackage, targetDomain)
+            }.getOrNull() ?: item
+        } else {
+            item
+        }
+
+        repository.touchLastUsed(finalItem.id)
+
+        var toastMessage: String? = if (bindToTarget && targetDescriptor != null) {
+            "已将「${finalItem.title}」绑定至 ${targetDescriptor.displayLabel}"
+        } else {
+            null
+        }
+
+        if (finalItem.hasTotp) {
+            val settings = settingsStore.load()
+            runCatching {
+                val totpResult = TotpEngine.generateCodeForClipboard(finalItem.totpSecret)
+                clipboardManager.copySensitive(
+                    label = "${finalItem.title} 验证码",
+                    value = totpResult.rawDigits,
+                    clearOption = settings.clipboardClearOption
+                )
+                val totpTip = if (totpResult.usedNextCycle) {
+                    "已复制下一组 2FA 验证码"
+                } else {
+                    "已复制 ${finalItem.title} 2FA 验证码"
+                }
+                toastMessage = if (toastMessage != null) "$toastMessage · $totpTip" else totpTip
+            }
+        }
+
+        if (!toastMessage.isNullOrBlank()) {
+            Toast.makeText(this, toastMessage, Toast.LENGTH_SHORT).show()
+        }
+
+        val dataset = buildFilledDataset(finalItem, usernameIds, passwordIds)
+        val reply = Intent().apply {
+            putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, dataset)
+        }
+        setResult(Activity.RESULT_OK, reply)
+        finish()
     }
 
     private fun handleImmediateFillWithTotp(
@@ -169,95 +442,16 @@ class AutofillAuthActivity : FragmentActivity() {
                 finish()
                 return@launch
             }
-
-            repository.touchLastUsed(item.id)
-            if (item.hasTotp) {
-                val settings = settingsStore.load()
-                runCatching {
-                    val totpResult = TotpEngine.generateCodeForClipboard(item.totpSecret)
-                    clipboardManager.copySensitive(
-                        label = "${item.title} 验证码",
-                        value = totpResult.rawDigits,
-                        clearOption = settings.clipboardClearOption
-                    )
-                    val tip = if (totpResult.usedNextCycle) {
-                        "验证码即将刷新，已自动复制下一组 2FA 验证码"
-                    } else {
-                        "已自动复制 ${item.title} 2FA 验证码"
-                    }
-                    Toast.makeText(this@AutofillAuthActivity, tip, Toast.LENGTH_SHORT).show()
-                }
-            }
-
-            val dataset = buildFilledDataset(item, usernameIds, passwordIds)
-            val reply = Intent().apply {
-                putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, dataset)
-            }
-            setResult(Activity.RESULT_OK, reply)
-            finish()
-        }
-    }
-
-    private suspend fun completeUnlockedAutofill(
-        targetPackage: String?,
-        targetDomain: String?,
-        usernameIds: List<AutofillId>,
-        passwordIds: List<AutofillId>
-    ) {
-        repository.refreshSearchIndex()
-        val candidates = repository.findAutofillCandidates(targetPackage, targetDomain)
-        if (candidates.isEmpty()) {
-            Toast.makeText(this, "未找到匹配当前页面的账号", Toast.LENGTH_SHORT).show()
-            setResult(Activity.RESULT_CANCELED)
-            finish()
-            return
-        }
-
-        if (candidates.size == 1) {
-            val only = candidates.first()
-            repository.touchLastUsed(only.id)
-            if (only.hasTotp) {
-                val settings = settingsStore.load()
-                runCatching {
-                    val totp = TotpEngine.generateCodeForClipboard(only.totpSecret)
-                    clipboardManager.copySensitive("${only.title} 验证码", totp.rawDigits, settings.clipboardClearOption)
-                }
-            }
-            val dataset = buildFilledDataset(only, usernameIds, passwordIds)
-            val reply = Intent().apply {
-                putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, dataset)
-            }
-            setResult(Activity.RESULT_OK, reply)
-            finish()
-            return
-        }
-
-        val parsed = ParsedAutofillStructure(
-            packageName = targetPackage,
-            webDomain = targetDomain,
-            usernameIds = usernameIds,
-            passwordIds = passwordIds,
-            extractedUsername = "",
-            extractedPassword = ""
-        )
-        val responseBuilder = FillResponse.Builder()
-        candidates.forEachIndexed { idx, item ->
-            responseBuilder.addDataset(
-                FSAuthAutofillService.buildDatasetForItem(
-                    context = this,
-                    item = item,
-                    parsed = parsed,
-                    inlineRequest = null,
-                    inlineIndex = idx,
-                    useTotpCopyTrampoline = item.hasTotp
-                )
+            completeFillForItem(
+                item = item,
+                bindToTarget = false,
+                targetPackage = null,
+                targetDomain = null,
+                targetDescriptor = null,
+                usernameIds = usernameIds,
+                passwordIds = passwordIds
             )
         }
-        val reply = Intent().apply {
-            putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, responseBuilder.build())
-        }
-        setResult(Activity.RESULT_OK, reply)
-        finish()
     }
 
     private fun buildFilledDataset(
@@ -330,7 +524,7 @@ class AutofillAuthActivity : FragmentActivity() {
         )
         val info = BiometricPrompt.PromptInfo.Builder()
             .setTitle("解锁 FSAuth 自动填充")
-            .setSubtitle("验证指纹或面容以填充凭证")
+            .setSubtitle("验证指纹或面容以继续")
             .setNegativeButtonText("使用主密码")
             .build()
         prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
@@ -352,9 +546,13 @@ class AutofillAuthActivity : FragmentActivity() {
         private const val EXTRA_TARGET_DOMAIN = "target_domain"
         private const val EXTRA_USERNAME_IDS = "username_ids"
         private const val EXTRA_PASSWORD_IDS = "password_ids"
+        private const val EXTRA_SAVE_USERNAME = "save_username"
+        private const val EXTRA_SAVE_PASSWORD = "save_password"
 
         private const val MODE_UNLOCK_AND_FILL = "unlock_and_fill"
         private const val MODE_FILL_WITH_TOTP = "fill_with_totp"
+        private const val MODE_PICK_AND_FILL = "pick_and_fill"
+        private const val MODE_SAVE_CONFIRM = "save_confirm"
 
         fun createUnlockIntent(
             context: Context,
@@ -364,6 +562,20 @@ class AutofillAuthActivity : FragmentActivity() {
             passwordIds: List<AutofillId>
         ): Intent = Intent(context, AutofillAuthActivity::class.java).apply {
             putExtra(EXTRA_MODE, MODE_UNLOCK_AND_FILL)
+            putExtra(EXTRA_TARGET_PACKAGE, packageName)
+            putExtra(EXTRA_TARGET_DOMAIN, webDomain)
+            putParcelableArrayListExtra(EXTRA_USERNAME_IDS, ArrayList(usernameIds))
+            putParcelableArrayListExtra(EXTRA_PASSWORD_IDS, ArrayList(passwordIds))
+        }
+
+        fun createPickIntent(
+            context: Context,
+            packageName: String?,
+            webDomain: String?,
+            usernameIds: List<AutofillId>,
+            passwordIds: List<AutofillId>
+        ): Intent = Intent(context, AutofillAuthActivity::class.java).apply {
+            putExtra(EXTRA_MODE, MODE_PICK_AND_FILL)
             putExtra(EXTRA_TARGET_PACKAGE, packageName)
             putExtra(EXTRA_TARGET_DOMAIN, webDomain)
             putParcelableArrayListExtra(EXTRA_USERNAME_IDS, ArrayList(usernameIds))
@@ -380,6 +592,20 @@ class AutofillAuthActivity : FragmentActivity() {
             putExtra(EXTRA_ITEM_ID, itemId)
             putParcelableArrayListExtra(EXTRA_USERNAME_IDS, ArrayList(usernameIds))
             putParcelableArrayListExtra(EXTRA_PASSWORD_IDS, ArrayList(passwordIds))
+        }
+
+        fun createSaveConfirmIntent(
+            context: Context,
+            packageName: String?,
+            webDomain: String?,
+            username: String,
+            password: String
+        ): Intent = Intent(context, AutofillAuthActivity::class.java).apply {
+            putExtra(EXTRA_MODE, MODE_SAVE_CONFIRM)
+            putExtra(EXTRA_TARGET_PACKAGE, packageName)
+            putExtra(EXTRA_TARGET_DOMAIN, webDomain)
+            putExtra(EXTRA_SAVE_USERNAME, username)
+            putExtra(EXTRA_SAVE_PASSWORD, password)
         }
     }
 }

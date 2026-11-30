@@ -36,7 +36,14 @@
             android:name=".service.AutofillAuthActivity"
             android:excludeFromRecents="true"
             android:exported="false"
-            android:theme="@style/Theme.FSAuth"
+            android:theme="@style/Theme.FSAuth.AutofillOverlay"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".service.PasskeyProviderActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@style/Theme.FSAuth.AutofillOverlay"
             android:windowSoftInputMode="adjustResize" />
 
         <service
@@ -50,6 +57,20 @@
             <meta-data
                 android:name="android.autofill"
                 android:resource="@xml/autofill_service_config" />
+        </service>
+
+        <service
+            android:name=".service.FSAuthCredentialProviderService"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_CREDENTIAL_PROVIDER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.credentials.CredentialProviderService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.credentials.provider"
+                android:resource="@xml/credential_provider_config" />
         </service>
     </application>
 

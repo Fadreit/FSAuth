@@ -26,6 +26,22 @@
 -keepclassmembers class com.fsauth.app.** {
     *** Companion;
 }
+-keep class com.fsauth.app.crypto.MasterKeyMetadata { *; }
+-keep class com.fsauth.app.crypto.MasterKeyMetadata$Companion { *; }
+-keep class com.fsauth.app.data.transfer.FsAuthBackupEnvelope { *; }
+-keep class com.fsauth.app.data.transfer.FsAuthBackupEnvelope$Companion { *; }
+-keep class com.fsauth.app.data.transfer.FsAuthBackupKdfHeader { *; }
+-keep class com.fsauth.app.data.transfer.FsAuthBackupKdfHeader$Companion { *; }
+-keep class com.fsauth.app.data.transfer.FsAuthBackupCipherHeader { *; }
+-keep class com.fsauth.app.data.transfer.FsAuthBackupCipherHeader$Companion { *; }
+-keep class com.fsauth.app.data.transfer.FsAuthBackupPayload { *; }
+-keep class com.fsauth.app.data.transfer.FsAuthBackupPayload$Companion { *; }
+-keep class com.fsauth.app.data.transfer.BackupVaultItemDto { *; }
+-keep class com.fsauth.app.data.transfer.BackupVaultItemDto$Companion { *; }
+-keep class com.fsauth.app.data.transfer.BackupHistoryDto { *; }
+-keep class com.fsauth.app.data.transfer.BackupHistoryDto$Companion { *; }
+-keep class com.fsauth.app.data.transfer.BackupPasskeyDto { *; }
+-keep class com.fsauth.app.data.transfer.BackupPasskeyDto$Companion { *; }
 
 # Pinyin4j resource lookup
 -keep class net.sourceforge.pinyin4j.** { *; }

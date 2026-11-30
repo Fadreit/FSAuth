@@ -10,6 +10,8 @@ import com.fsauth.app.crypto.VaultKeyManager
 import com.fsauth.app.crypto.VaultSessionManager
 import com.fsauth.app.data.local.DataStoreLocalSettingsStore
 import com.fsauth.app.data.local.LocalSettingsStore
+import com.fsauth.app.data.repository.PasskeyRepository
+import com.fsauth.app.data.repository.SqlCipherPasskeyRepository
 import com.fsauth.app.data.repository.SqlCipherVaultRepository
 import com.fsauth.app.data.repository.VaultRepository
 import com.fsauth.app.data.transfer.DefaultTransferManager
@@ -70,11 +72,17 @@ object AppModule {
 
     @Provides
     @Singleton
+    fun providePasskeyRepository(sessionManager: VaultSessionManager): PasskeyRepository =
+        SqlCipherPasskeyRepository(sessionManager)
+
+    @Provides
+    @Singleton
     fun provideTransferManager(
         kdf: PasswordKdf,
         sessionManager: VaultSessionManager,
-        repository: VaultRepository
-    ): TransferManager = DefaultTransferManager(kdf, sessionManager, repository)
+        repository: VaultRepository,
+        passkeyRepository: PasskeyRepository
+    ): TransferManager = DefaultTransferManager(kdf, sessionManager, repository, passkeyRepository)
 
     @Provides
     @Singleton

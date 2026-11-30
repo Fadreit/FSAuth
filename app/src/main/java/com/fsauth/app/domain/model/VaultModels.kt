@@ -63,6 +63,18 @@ data class VaultItem(
         get() = deletedAtMillis != null
 }
 
+data class PasskeyCredential(
+    val credentialId: String,
+    val rpId: String,
+    val rpName: String,
+    val userIdBase64Url: String,
+    val userName: String,
+    val signCount: Long,
+    val createdAt: String,
+    val createdAtMillis: Long,
+    val brandKey: String = ""
+)
+
 data class SecuritySettings(
     val themeMode: AppThemeMode = AppThemeMode.LIGHT,
     val biometricEnabled: Boolean = false,

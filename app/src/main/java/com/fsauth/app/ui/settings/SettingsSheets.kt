@@ -1,7 +1,12 @@
 package com.fsauth.app.ui.settings
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,8 +20,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Button
@@ -31,13 +38,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fsauth.app.BuildConfig
@@ -191,12 +201,59 @@ fun ChangeMasterPasswordSheet(
     }
 }
 
+/**
+ * SAF document picker contract that intentionally omits `Intent.EXTRA_MIME_TYPES`.
+ * Many Android / OEM file managers treat `EXTRA_MIME_TYPES` wildcard arrays as a strict whitelist
+ * and grey out custom extensions like `.fsauth`. Setting wildcard `type` alone ensures
+ * `.fsauth`, `.1pux`, `.csv`, and `.json` files are selectable across all ROMs.
+ */
+private class OpenAnyDocumentContract : ActivityResultContract<Unit, Uri?>() {
+    override fun createIntent(context: Context, input: Unit): Intent {
+        val openDoc = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return if (openDoc.resolveActivity(context.packageManager) != null) {
+            openDoc
+        } else {
+            Intent(Intent.ACTION_GET_CONTENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+    }
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Uri? {
+        return if (resultCode == Activity.RESULT_OK) intent?.data else null
+    }
+}
+
+private fun queryDocumentDisplayName(context: Context, uri: Uri): String {
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) {
+                    val name = cursor.getString(idx)
+                    if (!name.isNullOrBlank()) return name
+                }
+            }
+        }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "已选备份文件"
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BackupImportSheet(
     initialTab: Int,
     importPreview: ImportPreview?,
     isBusy: Boolean,
+    transferError: String?,
+    onBeforeOpenSystemPicker: () -> Unit,
+    onClearTransferError: () -> Unit,
     onExportToUri: (Uri, backupPassword: String) -> Unit,
     onPreviewImportUri: (Uri, ImportSourceFormat, backupPassword: String) -> Unit,
     onOpenQrScanForGa: () -> Unit,
@@ -205,6 +262,7 @@ fun BackupImportSheet(
     onDismiss: () -> Unit
 ) {
     val colors = FSAuthTheme.colors
+    val context = LocalContext.current
     var activeTab by remember(initialTab) { mutableIntStateOf(initialTab) }
     var selectedSource by remember(importPreview?.sourceFormat) {
         mutableStateOf(importPreview?.sourceFormat ?: ImportSourceFormat.FSAUTH)
@@ -212,8 +270,14 @@ fun BackupImportSheet(
     var dedupStrategy by remember { mutableStateOf(DuplicateStrategy.SKIP) }
     var exportPassword by remember { mutableStateOf("") }
     var importBackupPassword by remember { mutableStateOf("") }
-    var pendingFsauthUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedFsauthUriStr by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedFsauthName by rememberSaveable { mutableStateOf<String?>(null) }
     var localError by remember { mutableStateOf<String?>(null) }
+
+    val selectedFsauthUri = remember(selectedFsauthUriStr) {
+        selectedFsauthUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
+    }
+    val effectiveError = localError ?: transferError
 
     val exportDocLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -226,15 +290,24 @@ fun BackupImportSheet(
     }
 
     val importDocLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+        contract = OpenAnyDocumentContract()
     ) { uri ->
         if (uri != null) {
-            if (selectedSource == ImportSourceFormat.FSAUTH && importBackupPassword.isEmpty()) {
-                pendingFsauthUri = uri
-                localError = "请输入该 .fsauth 文件的备份密码后点击解析"
+            localError = null
+            onClearTransferError()
+            if (selectedSource == ImportSourceFormat.FSAUTH) {
+                selectedFsauthUriStr = uri.toString()
+                selectedFsauthName = queryDocumentDisplayName(context, uri)
+                if (importBackupPassword.isEmpty()) {
+                    onClearImportPreview()
+                    localError = "已选中备份文件，请输入该 .fsauth 文件的备份密码后点击解析"
+                } else {
+                    onPreviewImportUri(uri, selectedSource, importBackupPassword)
+                }
             } else {
-                pendingFsauthUri = null
-                onPreviewImportUri(uri, selectedSource, importBackupPassword)
+                selectedFsauthUriStr = null
+                selectedFsauthName = null
+                onPreviewImportUri(uri, selectedSource, "")
             }
         }
     }
@@ -252,13 +325,13 @@ fun BackupImportSheet(
             FilterCapsuleChip(
                 label = "导出备份",
                 selected = activeTab == 0,
-                onClick = { activeTab = 0; localError = null },
+                onClick = { activeTab = 0; localError = null; onClearTransferError() },
                 modifier = Modifier.weight(1f)
             )
             FilterCapsuleChip(
                 label = "导入数据",
                 selected = activeTab == 1,
-                onClick = { activeTab = 1; localError = null },
+                onClick = { activeTab = 1; localError = null; onClearTransferError() },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -289,7 +362,7 @@ fun BackupImportSheet(
 
             OutlinedTextField(
                 value = exportPassword,
-                onValueChange = { exportPassword = it; localError = null },
+                onValueChange = { exportPassword = it; localError = null; onClearTransferError() },
                 label = { Text("设置备份密码（可与主密码相同或独立）") },
                 placeholder = { Text("请输入加密备份密码") },
                 singleLine = true,
@@ -299,8 +372,8 @@ fun BackupImportSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            if (!localError.isNullOrBlank()) {
-                Text(text = localError!!, fontSize = 12.sp, color = colors.danger)
+            if (!effectiveError.isNullOrBlank()) {
+                Text(text = effectiveError, fontSize = 12.sp, color = colors.danger)
             }
 
             Button(
@@ -308,6 +381,7 @@ fun BackupImportSheet(
                     if (exportPassword.isEmpty()) {
                         localError = "请先输入备份密码"
                     } else {
+                        onBeforeOpenSystemPicker()
                         exportDocLauncher.launch("FSAuth_Backup_${LocalDate.now()}.fsauth")
                     }
                 },
@@ -337,7 +411,8 @@ fun BackupImportSheet(
                             selected = selectedSource == src,
                             onClick = {
                                 selectedSource = src
-                                pendingFsauthUri = null
+                                selectedFsauthUriStr = null
+                                selectedFsauthName = null
                                 localError = null
                                 onClearImportPreview()
                             }
@@ -347,9 +422,51 @@ fun BackupImportSheet(
             }
 
             if (selectedSource == ImportSourceFormat.FSAUTH) {
+                if (selectedFsauthUri != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.bgSurfaceMuted)
+                            .border(1.dp, colors.borderHairline, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "已选备份文件",
+                                fontSize = 11.sp,
+                                color = colors.textTertiary
+                            )
+                            Text(
+                                text = selectedFsauthName ?: "FSAuth 备份文件",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = "更换文件",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = !isBusy) {
+                                    onBeforeOpenSystemPicker()
+                                    importDocLauncher.launch(Unit)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = importBackupPassword,
-                    onValueChange = { importBackupPassword = it; localError = null },
+                    onValueChange = { importBackupPassword = it; localError = null; onClearTransferError() },
                     label = { Text("备份文件密码") },
                     placeholder = { Text("请输入导出该 .fsauth 文件时设置的密码") },
                     singleLine = true,
@@ -369,33 +486,56 @@ fun BackupImportSheet(
                 ) {
                     Text("扫描 Google 验证器迁移二维码", color = colors.textPrimary)
                 }
-            } else {
+            } else if (selectedSource == ImportSourceFormat.FSAUTH && selectedFsauthUri != null) {
                 OutlinedButton(
                     onClick = {
-                        val existingUri = pendingFsauthUri
-                        if (selectedSource == ImportSourceFormat.FSAUTH && existingUri != null && importBackupPassword.isNotEmpty()) {
-                            onPreviewImportUri(existingUri, selectedSource, importBackupPassword)
+                        if (importBackupPassword.isEmpty()) {
+                            localError = "请先输入该 .fsauth 文件的备份密码"
                         } else {
-                            importDocLauncher.launch(arrayOf("*/*"))
+                            localError = null
+                            onClearTransferError()
+                            onPreviewImportUri(selectedFsauthUri, selectedSource, importBackupPassword)
                         }
                     },
                     enabled = !isBusy,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
                 ) {
+                    Text("解密并预览已选 .fsauth 文件", color = colors.textPrimary)
+                }
+            } else {
+                OutlinedButton(
+                    onClick = {
+                        onBeforeOpenSystemPicker()
+                        importDocLauncher.launch(Unit)
+                    },
+                    enabled = !isBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
                     Text(
-                        text = if (pendingFsauthUri != null && selectedSource == ImportSourceFormat.FSAUTH) {
-                            "解密并预览已选 .fsauth 文件"
-                        } else {
-                            "选择导入文件 (${selectedSource.label})"
-                        },
+                        text = "选择导入文件 (${selectedSource.label})",
                         color = colors.textPrimary
                     )
                 }
             }
 
-            if (!localError.isNullOrBlank()) {
-                Text(text = localError!!, fontSize = 12.sp, color = colors.danger)
+            if (!effectiveError.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.dangerSoft)
+                        .border(1.dp, colors.danger.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 11.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = effectiveError,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = colors.danger
+                    )
+                }
             }
 
             if (importPreview != null) {
@@ -410,8 +550,14 @@ fun BackupImportSheet(
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        val summaryText = buildString {
+                            append("检测到 ${importPreview.loginCount} 条账密、${importPreview.totpCount} 个验证器、${importPreview.noteCount} 条笔记")
+                            if (importPreview.passkeyCount > 0) {
+                                append("、${importPreview.passkeyCount} 个通行密钥")
+                            }
+                        }
                         Text(
-                            text = "检测到 ${importPreview.loginCount} 条账密、${importPreview.totpCount} 个验证器、${importPreview.noteCount} 条笔记",
+                            text = summaryText,
                             fontSize = 12.sp,
                             color = colors.textPrimary
                         )
@@ -461,6 +607,9 @@ fun BackupImportSheet(
 @Composable
 fun PlaintextExportSheet(
     isBusy: Boolean,
+    transferError: String?,
+    onBeforeOpenSystemPicker: () -> Unit,
+    onClearTransferError: () -> Unit,
     onExportPlaintext: (Uri, PlaintextExportFormat, masterPassword: String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -468,6 +617,7 @@ fun PlaintextExportSheet(
     var masterPassword by remember { mutableStateOf("") }
     var selectedFormat by remember { mutableStateOf(PlaintextExportFormat.CSV) }
     var localError by remember { mutableStateOf<String?>(null) }
+    val effectiveError = localError ?: transferError
 
     val saveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument(selectedFormat.mimeType)
@@ -512,19 +662,19 @@ fun PlaintextExportSheet(
 
         OutlinedTextField(
             value = masterPassword,
-            onValueChange = { masterPassword = it; localError = null },
+            onValueChange = { masterPassword = it; localError = null; onClearTransferError() },
             label = { Text("二次验证主密码") },
             placeholder = { Text("请输入当前主密码") },
             singleLine = true,
             enabled = !isBusy,
-            isError = localError != null,
+            isError = effectiveError != null,
             visualTransformation = PasswordVisualTransformation(),
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth()
         )
 
-        if (!localError.isNullOrBlank()) {
-            Text(text = localError!!, fontSize = 12.sp, color = colors.danger)
+        if (!effectiveError.isNullOrBlank()) {
+            Text(text = effectiveError, fontSize = 12.sp, color = colors.danger)
         }
 
         Row(
@@ -546,6 +696,7 @@ fun PlaintextExportSheet(
                     if (masterPassword.isEmpty()) {
                         localError = "请先输入主密码进行二次验证"
                     } else {
+                        onBeforeOpenSystemPicker()
                         saveLauncher.launch("FSAuth_Plaintext_${LocalDate.now()}.${selectedFormat.extension}")
                     }
                 },
@@ -570,39 +721,71 @@ fun PlaintextExportSheet(
 @Composable
 fun AutofillGuideSheet(onDismiss: () -> Unit) {
     val colors = FSAuthTheme.colors
+    val context = LocalContext.current
+    val supportsSystemPasskey = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE
     val guides = listOf(
+        "通行密钥（Passkey · Android 14+）" to if (supportsSystemPasskey) {
+            "系统设置 → 密码、通行密钥与自动填充 → 勾选 FSAuth 作为通行密钥提供方，即可在浏览器与应用本地保存并使用通行密钥。"
+        } else {
+            "当前系统版本低于 Android 14，系统级通行密钥接管需 Android 14 及以上；本地通行密钥记录与 .fsauth 加密备份仍可正常使用。"
+        },
         "HyperOS / MIUI" to "设置 → 更多设置 → 语言与输入法 → 自动填充服务选择 FSAuth，并开启后台弹出界面权限。",
         "ColorOS / Realme UI" to "设置 → 系统设置 → 键盘与输入法 → 自动填充服务选择 FSAuth。",
         "OriginOS / HarmonyOS" to "系统与更新 → 语言和输入法 → 自动填充服务切换为 FSAuth。"
     )
 
-    FSAuthBottomSheet(title = "自动填充设置说明", onDismiss = onDismiss) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            guides.forEach { (rom, desc) ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.bgSurfaceMuted)
-                        .border(1.dp, colors.borderHairline, RoundedCornerShape(12.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Text(rom, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-                    Text(desc, fontSize = 12.sp, lineHeight = 17.sp, color = colors.textSecondary)
-                }
-            }
-        }
-
-        Button(
-            onClick = onDismiss,
+    FSAuthBottomSheet(title = "自动填充与通行密钥设置", onDismiss = onDismiss) {
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 14.dp),
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("我知道了", fontWeight = FontWeight.SemiBold)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                guides.forEach { (rom, desc) ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.bgSurfaceMuted)
+                            .border(1.dp, colors.borderHairline, RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(rom, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                        Text(desc, fontSize = 12.sp, lineHeight = 17.sp, color = colors.textSecondary)
+                    }
+                }
+            }
+
+            if (supportsSystemPasskey) {
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            val intent = Intent(android.provider.Settings.ACTION_CREDENTIAL_PROVIDER).apply {
+                                data = Uri.parse("package:${context.packageName}")
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("前往系统开启通行密钥服务", color = colors.primary, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 14.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+            ) {
+                Text("我知道了", fontWeight = FontWeight.SemiBold)
+            }
         }
     }
 }

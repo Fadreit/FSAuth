@@ -49,6 +49,7 @@ interface VaultRepository {
     suspend fun purgeExpiredTrash(nowMillis: Long = System.currentTimeMillis()): Int
     suspend fun touchLastUsed(itemId: String)
     suspend fun findAutofillCandidates(packageName: String?, webDomain: String?): List<VaultItem>
+    suspend fun bindAutofillTarget(itemId: String, packageName: String?, webDomain: String?): VaultItem?
     suspend fun importItemsInTransaction(items: List<VaultItem>, strategy: DuplicateStrategy): Int
 }
 
@@ -251,6 +252,49 @@ class SqlCipherVaultRepository(
         for (item in exactPackageMatches) ordered[item.id] = item
         for (item in domainMatches) ordered.putIfAbsent(item.id, item)
         ordered.values.toList()
+    }
+
+    override suspend fun bindAutofillTarget(
+        itemId: String,
+        packageName: String?,
+        webDomain: String?
+    ): VaultItem? {
+        val existing = getItemById(itemId) ?: return null
+        val cleanDomain = webDomain?.trim().orEmpty()
+        val cleanPackage = packageName?.trim().orEmpty()
+
+        val nextUrl = if (cleanDomain.isNotEmpty()) {
+            val host = DomainMatcher.extractHost(cleanDomain).ifBlank { cleanDomain }
+            "https://$host"
+        } else {
+            existing.url
+        }
+        val nextPackage = if (cleanDomain.isEmpty() && cleanPackage.isNotEmpty()) {
+            cleanPackage
+        } else {
+            existing.packageName
+        }
+
+        if (nextUrl == existing.url && nextPackage == existing.packageName) {
+            return existing
+        }
+
+        return saveItem(
+            VaultItemDraft(
+                id = existing.id,
+                type = existing.type,
+                title = existing.title,
+                username = existing.username,
+                password = existing.password,
+                url = nextUrl,
+                packageName = nextPackage,
+                totpSecret = existing.totpSecret,
+                noteContent = existing.noteContent,
+                tags = existing.tags,
+                starred = existing.starred,
+                brandKey = existing.brandKey.takeIf { it.isNotBlank() }
+            )
+        )
     }
 
     /**

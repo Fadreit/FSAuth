@@ -129,11 +129,20 @@ interface VaultDao {
 
 @Dao
 interface PasskeyDao {
+    @Query("SELECT * FROM passkey_credentials ORDER BY created_at DESC")
+    suspend fun getAll(): List<PasskeyCredentialEntity>
+
+    @Query("SELECT * FROM passkey_credentials WHERE credential_id = :credentialId LIMIT 1")
+    suspend fun findById(credentialId: String): PasskeyCredentialEntity?
+
     @Query("SELECT * FROM passkey_credentials WHERE rp_id = :rpId ORDER BY created_at DESC")
     suspend fun findByRpId(rpId: String): List<PasskeyCredentialEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(credential: PasskeyCredentialEntity)
+
+    @Query("UPDATE passkey_credentials SET sign_count = :signCount WHERE credential_id = :credentialId")
+    suspend fun updateSignCount(credentialId: String, signCount: Long)
 
     @Query("DELETE FROM passkey_credentials WHERE credential_id = :credentialId")
     suspend fun delete(credentialId: String)
