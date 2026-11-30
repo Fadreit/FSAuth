@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 
@@ -51,28 +52,73 @@ class FileKeyMetadataStorage(
     }
 ) : KeyMetadataStorage {
 
-    override fun exists(): Boolean = file.exists() && file.length() > 0L
+    private val backupFile: File
+        get() = File(file.parentFile, "${file.name}.bak")
+
+    private val tempFile: File
+        get() = File(file.parentFile, "${file.name}.tmp")
+
+    override fun exists(): Boolean =
+        (file.exists() && file.length() > 0L) || (backupFile.exists() && backupFile.length() > 0L)
 
     override fun read(): MasterKeyMetadata? {
-        if (!exists()) return null
-        return runCatching {
-            json.decodeFromString<MasterKeyMetadata>(file.readText(StandardCharsets.UTF_8))
-        }.getOrNull()
+        val primary = decodeFile(file)
+        if (primary != null) return primary
+
+        val recovered = decodeFile(backupFile)
+        if (recovered != null) {
+            // Self-heal primary metadata file from durable backup
+            runCatching { writeAtomicWithSync(file, json.encodeToString(recovered)) }
+            return recovered
+        }
+        return null
     }
 
     override fun write(metadata: MasterKeyMetadata) {
         file.parentFile?.mkdirs()
-        val tempFile = File(file.parentFile, "${file.name}.tmp")
-        tempFile.writeText(json.encodeToString(metadata), StandardCharsets.UTF_8)
-        if (!tempFile.renameTo(file)) {
-            file.writeText(json.encodeToString(metadata), StandardCharsets.UTF_8)
-            tempFile.delete()
+        val serialized = json.encodeToString(metadata)
+        // Preserve previous valid metadata in .bak before replacing primary
+        if (file.exists() && file.length() > 0L && decodeFile(file) != null) {
+            runCatching { writeAtomicWithSync(backupFile, file.readText(StandardCharsets.UTF_8)) }
         }
+        writeAtomicWithSync(file, serialized)
+        // Keep backup in sync with the newly committed metadata
+        runCatching { writeAtomicWithSync(backupFile, serialized) }
     }
 
     override fun clear() {
-        if (file.exists()) {
-            file.delete()
+        if (file.exists()) file.delete()
+        if (backupFile.exists()) backupFile.delete()
+        if (tempFile.exists()) tempFile.delete()
+    }
+
+    private fun decodeFile(target: File): MasterKeyMetadata? {
+        if (!target.exists() || target.length() <= 0L) return null
+        return runCatching {
+            val raw = target.readText(StandardCharsets.UTF_8)
+                .removePrefix("\uFEFF")
+                .trim()
+            if (raw.isEmpty()) return null
+            json.decodeFromString<MasterKeyMetadata>(raw)
+        }.getOrNull()
+    }
+
+    private fun writeAtomicWithSync(target: File, content: String) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        val bytes = content.toByteArray(StandardCharsets.UTF_8)
+        FileOutputStream(tmp).use { fos ->
+            fos.write(bytes)
+            fos.flush()
+            runCatching { fos.fd.sync() }
+        }
+        if (!tmp.renameTo(target)) {
+            FileOutputStream(target).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+            tmp.delete()
         }
     }
 }

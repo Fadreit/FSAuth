@@ -486,8 +486,7 @@ class AutofillAuthActivity : FragmentActivity() {
             sessionManager.prepareBiometricUnlockCipher()
         } catch (e: BiometricKeyInvalidatedException) {
             lifecycleScope.launch {
-                val current = settingsStore.load()
-                settingsStore.save(current.copy(biometricEnabled = false, periodicMasterCheck = false))
+                settingsStore.update { it.copy(biometricEnabled = false, periodicMasterCheck = false) }
             }
             onError(e.message ?: "生物识别密钥已失效，请使用主密码解锁")
             return

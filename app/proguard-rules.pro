@@ -43,6 +43,12 @@
 -keep class com.fsauth.app.data.transfer.BackupPasskeyDto { *; }
 -keep class com.fsauth.app.data.transfer.BackupPasskeyDto$Companion { *; }
 
+# Persisted enum names (DataStore Preferences & Room SQLCipher)
+-keep enum com.fsauth.app.domain.model.AppThemeMode { *; }
+-keep enum com.fsauth.app.domain.model.AutoLockOption { *; }
+-keep enum com.fsauth.app.domain.model.ClipboardClearOption { *; }
+-keep enum com.fsauth.app.domain.model.VaultItemType { *; }
+
 # Pinyin4j resource lookup
 -keep class net.sourceforge.pinyin4j.** { *; }
 -dontwarn net.sourceforge.pinyin4j.**

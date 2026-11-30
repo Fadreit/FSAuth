@@ -2,6 +2,7 @@ package com.fsauth.app.crypto
 
 import android.content.Context
 import com.fsauth.app.data.local.FSAuthDatabase
+import com.fsauth.app.data.local.OpenedEncryptedDatabase
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,7 +33,10 @@ class VaultSessionManager(
     private var activeDek: ByteArray? = null
 
     @Volatile
-    private var activeDatabase: FSAuthDatabase? = null
+    private var activeOpenedDb: OpenedEncryptedDatabase? = null
+
+    private val activeDatabase: FSAuthDatabase?
+        get() = activeOpenedDb?.database
 
     private val lockListeners = CopyOnWriteArrayList<() -> Unit>()
 
@@ -199,14 +203,14 @@ class VaultSessionManager(
 
     private fun openDatabaseWithDekLocked(dek: ByteArray) {
         try {
-            val db = FSAuthDatabase.openEncrypted(context, dek)
+            val opened = FSAuthDatabase.openEncrypted(context, dek)
             activeDek = dek
-            activeDatabase = db
+            activeOpenedDb = opened
             _sessionState.value = VaultSessionState.UNLOCKED
         } catch (t: Throwable) {
             MemoryWiper.wipe(dek)
             activeDek = null
-            activeDatabase = null
+            activeOpenedDb = null
             _sessionState.value = if (keyManager.isInitialized()) {
                 VaultSessionState.LOCKED
             } else {
@@ -219,8 +223,9 @@ class VaultSessionManager(
     private fun closeAndWipeInternal(notifyListeners: Boolean) {
         MemoryWiper.wipe(activeDek)
         activeDek = null
-        runCatching { activeDatabase?.close() }
-        activeDatabase = null
+        val opened = activeOpenedDb
+        activeOpenedDb = null
+        runCatching { opened?.closeAndWipe() }
         if (notifyListeners) {
             for (listener in lockListeners) {
                 runCatching { listener() }

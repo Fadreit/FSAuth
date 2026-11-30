@@ -59,7 +59,7 @@ fun VaultDetailSheet(
     onDelete: () -> Unit
 ) {
     val colors = FSAuthTheme.colors
-    var revealPassword by remember(item.id) { mutableStateOf(true) }
+    var revealPassword by remember(item.id) { mutableStateOf(false) }
     var showHistory by remember(item.id) { mutableStateOf(false) }
     var totpCopyTick by remember(item.id) { mutableIntStateOf(0) }
 

@@ -136,6 +136,7 @@ class FSAuthViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(
         FSAuthUiState(
             scene = initialScene,
+            settings = settingsStore.peekCachedSettings(),
             autoBiometricTriggerId = if (initialScene == AppScene.LOCK) 1 else 0,
             isVaultInitialized = sessionManager.isVaultInitialized(),
             biometricHardwareEnrolled = sessionManager.hasBiometricEnrolled()
@@ -144,8 +145,13 @@ class FSAuthViewModel @Inject constructor(
     val uiState: StateFlow<FSAuthUiState> = _uiState.asStateFlow()
 
     init {
-        // 1. Observe persisted DataStore settings
+        // 1. Ensure settings mirror/DataStore self-heals on startup and observe persisted settings
         viewModelScope.launch {
+            runCatching { settingsStore.load() }
+                .onSuccess { initialLoaded ->
+                    _uiState.update { it.copy(settings = initialLoaded) }
+                    refreshPeriodicCheckFlag(initialLoaded)
+                }
             settingsStore.settingsFlow.collect { loadedSettings ->
                 _uiState.update { it.copy(settings = loadedSettings) }
                 refreshPeriodicCheckFlag(loadedSettings)
@@ -196,7 +202,11 @@ class FSAuthViewModel @Inject constructor(
                     }
                     VaultSessionState.UNLOCKED -> {
                         suppressNextAutoBiometric = false
-                        val onboardingDone = settingsStore.isOnboardingCompleted()
+                        val unlockedFromLock = _uiState.value.scene == AppScene.LOCK
+                        val onboardingDone = unlockedFromLock || settingsStore.isOnboardingCompleted()
+                        if (unlockedFromLock) {
+                            runCatching { settingsStore.setOnboardingCompleted(true) }
+                        }
                         _uiState.update {
                             it.copy(
                                 scene = if (onboardingDone) AppScene.MAIN else AppScene.ONBOARDING,
@@ -251,18 +261,31 @@ class FSAuthViewModel @Inject constructor(
 
     private fun loadUnlockedVaultData() {
         viewModelScope.launch {
-            runCatching {
-                repository.purgeExpiredTrash()
-                repository.refreshSearchIndex()
-                val active = repository.getActiveItems()
-                val passkeys = passkeyRepository.getAllPasskeys()
-                val trash = repository.getTrashItems()
-                Triple(active, passkeys, trash)
-            }.onSuccess { (active, passkeys, trash) ->
-                _uiState.update {
-                    it.copy(vaultItems = active, passkeys = passkeys, trashItems = trash)
+            // Load active vault items first so an auxiliary query can never blank out the vault
+            val activeResult = runCatching { repository.getActiveItems() }
+                .recoverCatching {
+                    delay(120L)
+                    repository.getActiveItems()
                 }
+
+            activeResult.onSuccess { active ->
+                _uiState.update { it.copy(vaultItems = active) }
+            }.onFailure { err ->
+                showMessage("读取凭证库失败：${err.message.orEmpty()}")
             }
+
+            // Load passkeys independently
+            runCatching { passkeyRepository.getAllPasskeys() }
+                .onSuccess { passkeys ->
+                    _uiState.update { it.copy(passkeys = passkeys) }
+                }
+
+            // Purge expired trash & load trash independently
+            runCatching { repository.purgeExpiredTrash() }
+            runCatching { repository.getTrashItems() }
+                .onSuccess { trash ->
+                    _uiState.update { it.copy(trashItems = trash) }
+                }
         }
     }
 
@@ -366,13 +389,20 @@ class FSAuthViewModel @Inject constructor(
 
     fun onBiometricKeyInvalidated(reason: String) {
         viewModelScope.launch {
-            val updated = _uiState.value.settings.copy(
-                biometricEnabled = false,
-                periodicMasterCheck = false
-            )
-            settingsStore.save(updated)
+            val committed = runCatching {
+                settingsStore.update {
+                    it.copy(
+                        biometricEnabled = false,
+                        periodicMasterCheck = false
+                    )
+                }
+            }.getOrNull()
             _uiState.update {
                 it.copy(
+                    settings = committed ?: it.settings.copy(
+                        biometricEnabled = false,
+                        periodicMasterCheck = false
+                    ),
                     biometricHardwareEnrolled = false,
                     lockErrorMessage = reason
                 )
@@ -388,9 +418,8 @@ class FSAuthViewModel @Inject constructor(
                 runCatching { sessionManager.finishBiometricEnroll(authenticatedCipher) }
             }
             result.onSuccess {
-                val updated = _uiState.value.settings.copy(biometricEnabled = true)
-                settingsStore.save(updated)
-                _uiState.update { it.copy(biometricHardwareEnrolled = true) }
+                val committed = settingsStore.update { it.copy(biometricEnabled = true) }
+                _uiState.update { it.copy(settings = committed, biometricHardwareEnrolled = true) }
                 showMessage("已开启生物识别解锁")
             }.onFailure { err ->
                 showMessage("开启生物识别失败：${err.message.orEmpty()}")
@@ -401,12 +430,13 @@ class FSAuthViewModel @Inject constructor(
     fun disableBiometric() {
         viewModelScope.launch {
             sessionManager.disableBiometric()
-            val updated = _uiState.value.settings.copy(
-                biometricEnabled = false,
-                periodicMasterCheck = false
-            )
-            settingsStore.save(updated)
-            _uiState.update { it.copy(biometricHardwareEnrolled = false) }
+            val committed = settingsStore.update {
+                it.copy(
+                    biometricEnabled = false,
+                    periodicMasterCheck = false
+                )
+            }
+            _uiState.update { it.copy(settings = committed, biometricHardwareEnrolled = false) }
             showMessage("已关闭生物识别解锁")
         }
     }
@@ -543,10 +573,11 @@ class FSAuthViewModel @Inject constructor(
     }
 
     private fun updateSettings(transform: (SecuritySettings) -> SecuritySettings) {
-        val next = transform(_uiState.value.settings)
-        _uiState.update { it.copy(settings = next) }
+        val optimistic = transform(_uiState.value.settings)
+        _uiState.update { it.copy(settings = optimistic) }
         viewModelScope.launch {
-            settingsStore.save(next)
+            val committed = settingsStore.update(transform)
+            _uiState.update { it.copy(settings = committed) }
         }
     }
 

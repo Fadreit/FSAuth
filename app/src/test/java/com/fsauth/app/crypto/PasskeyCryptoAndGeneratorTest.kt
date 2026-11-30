@@ -13,6 +13,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.Signature
@@ -179,5 +180,31 @@ class PasskeyCryptoAndGeneratorTest {
         val veryStrong = PasswordGenerator.evaluateStrength("K9m!pQ2x#vL7@wR4nZ8$")
         assertEquals(PasswordStrengthLevel.VERY_STRONG, veryStrong.level)
         assertTrue(veryStrong.entropyBits >= 82)
+    }
+
+    @Test
+    fun `file key metadata storage self-heals from backup when primary is truncated`() {
+        val dir = File("build/tmp/test-meta-recovery-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val primary = File(dir, "vault_key_meta.json")
+            val storage = FileKeyMetadataStorage(primary)
+            val original = MasterKeyMetadata(
+                saltBase64 = "c2FsdDEyMzQ1Njc4OTA=",
+                wrappedDekIvBase64 = "aXYxMjM0NTY3ODkw",
+                wrappedDekCiphertextBase64 = "Y2lwaGVydGV4dDEyMzQ1Njc4OTA="
+            )
+            storage.write(original)
+            assertTrue(storage.exists())
+            assertEquals(original, storage.read())
+
+            // Simulate a corrupted / truncated primary file after an interrupted update
+            primary.writeText("{corrupted")
+            val recovered = storage.read()
+            assertEquals(original, recovered)
+            // Primary should now be self-healed on disk
+            assertEquals(original, FileKeyMetadataStorage(primary).read())
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

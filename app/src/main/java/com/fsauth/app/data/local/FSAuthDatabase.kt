@@ -7,6 +7,28 @@ import androidx.room.RoomDatabase
 import com.fsauth.app.crypto.MemoryWiper
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
+class OpenedEncryptedDatabase(
+    val database: FSAuthDatabase,
+    private val passphraseBuffer: ByteArray
+) {
+    /**
+     * Flushes any WAL frames into the main encrypted database file, closes Room/SQLCipher,
+     * and only then zeroes the passphrase buffer held by SQLCipher's SupportOpenHelperFactory.
+     */
+    fun closeAndWipe() {
+        try {
+            runCatching {
+                database.openHelper.writableDatabase
+                    .query("PRAGMA wal_checkpoint(TRUNCATE)")
+                    .use { it.moveToFirst() }
+            }
+            runCatching { database.close() }
+        } finally {
+            MemoryWiper.wipe(passphraseBuffer)
+        }
+    }
+}
+
 @Database(
     entities = [
         VaultItemEntity::class,
@@ -41,9 +63,11 @@ abstract class FSAuthDatabase : RoomDatabase() {
 
         /**
          * Opens the SQLCipher-encrypted Room database using a raw 32-byte DEK.
-         * Internally passes a copy to SQLCipher and verifies the database header immediately.
+         * Keeps the hex passphrase buffer alive while the database is open (because SQLCipher's
+         * SupportOpenHelperFactory retains a direct reference to the byte array without copying)
+         * and wipes it in [OpenedEncryptedDatabase.closeAndWipe] upon lock.
          */
-        fun openEncrypted(context: Context, dek: ByteArray): FSAuthDatabase {
+        fun openEncrypted(context: Context, dek: ByteArray): OpenedEncryptedDatabase {
             ensureSqlCipherLoaded()
             // Convert raw 32-byte DEK to a 64-char hex passphrase for SQLCipher raw key handling
             val passphraseBytes = dekToHexAsciiBytes(dek)
@@ -60,12 +84,11 @@ abstract class FSAuthDatabase : RoomDatabase() {
                 // Force opening & key verification right away so any key mismatch fails immediately
                 db.openHelper.writableDatabase
             } catch (t: Throwable) {
-                db.close()
-                throw t
-            } finally {
+                runCatching { db.close() }
                 MemoryWiper.wipe(passphraseBytes)
+                throw t
             }
-            return db
+            return OpenedEncryptedDatabase(db, passphraseBytes)
         }
 
         private fun dekToHexAsciiBytes(dek: ByteArray): ByteArray {
