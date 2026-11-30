@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.Icon
@@ -63,16 +64,15 @@ data class FabMenuOption(
 )
 
 /**
- * Dynamic animated FAB with blurred scrim, spring-rotating morphing button,
+ * Reusable dynamic animated FAB with scrim, spring-rotating morphing "+" button,
  * and structured floating list card expanding smoothly from bottom-right.
  */
 @Composable
-fun ExpandableFabOverlay(
+fun ExpandableFabMenuOverlay(
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
-    onCreateLogin: () -> Unit,
-    onScanQr: () -> Unit,
-    onCreateNote: () -> Unit,
+    menuTitle: String = "新建",
+    options: List<FabMenuOption>,
     modifier: Modifier = Modifier
 ) {
     val colors = FSAuthTheme.colors
@@ -88,42 +88,6 @@ fun ExpandableFabOverlay(
         targetValue = if (expanded) 28.dp else 17.dp,
         animationSpec = tween(240),
         label = "fab_corner"
-    )
-
-    val options = listOf(
-        FabMenuOption(
-            title = "账号密码",
-            subtitle = "保存登录账号与密码",
-            icon = Icons.Rounded.Key,
-            iconBg = colors.tintIndigoBg,
-            iconFg = colors.tintIndigoFg,
-            onClick = {
-                onExpandedChange(false)
-                onCreateLogin()
-            }
-        ),
-        FabMenuOption(
-            title = "扫码添加 2FA",
-            subtitle = "扫描二维码添加验证器",
-            icon = Icons.Rounded.QrCodeScanner,
-            iconBg = colors.tintEmeraldBg,
-            iconFg = colors.tintEmeraldFg,
-            onClick = {
-                onExpandedChange(false)
-                onScanQr()
-            }
-        ),
-        FabMenuOption(
-            title = "安全笔记",
-            subtitle = "保存恢复码与私密备忘",
-            icon = Icons.Rounded.Description,
-            iconBg = colors.tintAmberBg,
-            iconFg = colors.tintAmberFg,
-            onClick = {
-                onExpandedChange(false)
-                onCreateNote()
-            }
-        )
     )
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -194,7 +158,7 @@ fun ExpandableFabOverlay(
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = "新建",
+                            text = menuTitle,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = colors.textTertiary,
@@ -241,6 +205,75 @@ fun ExpandableFabOverlay(
             }
         }
     }
+}
+
+/**
+ * Vault screen FAB menu with Login, 2FA QR, Passkey, and Secure Note creation.
+ */
+@Composable
+fun ExpandableFabOverlay(
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    onCreateLogin: () -> Unit,
+    onScanQr: () -> Unit,
+    onCreatePasskey: () -> Unit,
+    onCreateNote: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = FSAuthTheme.colors
+    val options = listOf(
+        FabMenuOption(
+            title = "账号密码",
+            subtitle = "保存登录账号与密码",
+            icon = Icons.Rounded.Key,
+            iconBg = colors.tintIndigoBg,
+            iconFg = colors.tintIndigoFg,
+            onClick = {
+                onExpandedChange(false)
+                onCreateLogin()
+            }
+        ),
+        FabMenuOption(
+            title = "扫码添加 2FA",
+            subtitle = "扫描二维码添加验证器",
+            icon = Icons.Rounded.QrCodeScanner,
+            iconBg = colors.tintEmeraldBg,
+            iconFg = colors.tintEmeraldFg,
+            onClick = {
+                onExpandedChange(false)
+                onScanQr()
+            }
+        ),
+        FabMenuOption(
+            title = "通行密钥（Passkey）",
+            subtitle = "本地生成离线通行密钥",
+            icon = Icons.Rounded.Fingerprint,
+            iconBg = colors.tintVioletBg,
+            iconFg = colors.tintVioletFg,
+            onClick = {
+                onExpandedChange(false)
+                onCreatePasskey()
+            }
+        ),
+        FabMenuOption(
+            title = "安全笔记",
+            subtitle = "保存恢复码与私密备忘",
+            icon = Icons.Rounded.Description,
+            iconBg = colors.tintAmberBg,
+            iconFg = colors.tintAmberFg,
+            onClick = {
+                onExpandedChange(false)
+                onCreateNote()
+            }
+        )
+    )
+    ExpandableFabMenuOverlay(
+        expanded = expanded,
+        onExpandedChange = onExpandedChange,
+        menuTitle = "新建",
+        options = options,
+        modifier = modifier
+    )
 }
 
 @Composable

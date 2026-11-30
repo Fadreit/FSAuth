@@ -11,6 +11,7 @@ import com.fsauth.app.crypto.VaultSessionManager
 import com.fsauth.app.crypto.VaultSessionState
 import com.fsauth.app.data.local.DataStoreLocalSettingsStore
 import com.fsauth.app.data.local.LocalSettingsStore
+import com.fsauth.app.data.repository.PasskeyRepository
 import com.fsauth.app.data.repository.VaultItemDraft
 import com.fsauth.app.data.repository.VaultRepository
 import com.fsauth.app.data.transfer.DuplicateStrategy
@@ -21,6 +22,7 @@ import com.fsauth.app.data.transfer.TransferManager
 import com.fsauth.app.domain.model.AppThemeMode
 import com.fsauth.app.domain.model.AutoLockOption
 import com.fsauth.app.domain.model.ClipboardClearOption
+import com.fsauth.app.domain.model.PasskeyCredential
 import com.fsauth.app.domain.model.SecuritySettings
 import com.fsauth.app.domain.model.VaultItem
 import com.fsauth.app.domain.model.VaultItemType
@@ -59,6 +61,8 @@ sealed interface ActiveSheet {
     data class Detail(val itemId: String) : ActiveSheet
     data class Create(val initialType: VaultItemType, val prefillTotp: String = "") : ActiveSheet
     data class Edit(val itemId: String) : ActiveSheet
+    data class PasskeyDetail(val credentialId: String) : ActiveSheet
+    data object CreatePasskey : ActiveSheet
     data object Generator : ActiveSheet
     data class ImportExport(val initialTab: Int = 0) : ActiveSheet
     data object PlaintextExport : ActiveSheet
@@ -77,6 +81,7 @@ data class FSAuthUiState(
     val activeTab: MainTab = MainTab.VAULT,
     val settings: SecuritySettings = SecuritySettings(),
     val vaultItems: List<VaultItem> = emptyList(),
+    val passkeys: List<PasskeyCredential> = emptyList(),
     val trashItems: List<VaultItem> = emptyList(),
     val vaultSearchQuery: String = "",
     val vaultFilterKey: String = "all",
@@ -105,6 +110,7 @@ class FSAuthViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val sessionManager: VaultSessionManager,
     private val repository: VaultRepository,
+    private val passkeyRepository: PasskeyRepository,
     private val settingsStore: LocalSettingsStore,
     private val transferManager: TransferManager,
     private val clipboardSecurityManager: ClipboardSecurityManager,
@@ -149,6 +155,7 @@ class FSAuthViewModel @Inject constructor(
                             it.copy(
                                 scene = AppScene.ONBOARDING,
                                 vaultItems = emptyList(),
+                                passkeys = emptyList(),
                                 trashItems = emptyList(),
                                 importPreview = null,
                                 transferError = null,
@@ -164,6 +171,7 @@ class FSAuthViewModel @Inject constructor(
                             it.copy(
                                 scene = AppScene.LOCK,
                                 vaultItems = emptyList(),
+                                passkeys = emptyList(),
                                 trashItems = emptyList(),
                                 importPreview = null,
                                 transferError = null,
@@ -240,11 +248,12 @@ class FSAuthViewModel @Inject constructor(
                 repository.purgeExpiredTrash()
                 repository.refreshSearchIndex()
                 val active = repository.getActiveItems()
+                val passkeys = passkeyRepository.getAllPasskeys()
                 val trash = repository.getTrashItems()
-                active to trash
-            }.onSuccess { (active, trash) ->
+                Triple(active, passkeys, trash)
+            }.onSuccess { (active, passkeys, trash) ->
                 _uiState.update {
-                    it.copy(vaultItems = active, trashItems = trash)
+                    it.copy(vaultItems = active, passkeys = passkeys, trashItems = trash)
                 }
             }
         }
@@ -838,9 +847,46 @@ class FSAuthViewModel @Inject constructor(
         }
     }
 
+    fun updateGeneratorPreview(rawValue: String) {
+        _uiState.update { state ->
+            state.copy(genPreview = rawValue.replace("\n", "").replace("\r", ""))
+        }
+    }
+
     fun regeneratePassword() {
         _uiState.update { state ->
             state.copy(genPreview = PasswordGenerator.generate(state.genConfig))
+        }
+    }
+
+    // ---- Local Passkeys ----
+
+    fun createLocalPasskey(rpId: String, rpName: String, userName: String) {
+        viewModelScope.launch {
+            runCatching {
+                passkeyRepository.createLocalPasskey(rpId = rpId, rpName = rpName, userName = userName)
+            }.onSuccess { created ->
+                closeSheet()
+                loadUnlockedVaultData()
+                showMessage("已在本地创建「${created.rpName}」通行密钥")
+            }.onFailure { err ->
+                showMessage("创建通行密钥失败：${err.message.orEmpty()}")
+            }
+        }
+    }
+
+    fun deletePasskey(credentialId: String) {
+        val target = _uiState.value.passkeys.find { it.credentialId == credentialId }
+        viewModelScope.launch {
+            runCatching {
+                passkeyRepository.deletePasskey(credentialId)
+            }.onSuccess {
+                closeSheet()
+                loadUnlockedVaultData()
+                showMessage("已删除「${target?.rpName ?: "通行密钥"}」")
+            }.onFailure { err ->
+                showMessage("删除失败：${err.message.orEmpty()}")
+            }
         }
     }
 

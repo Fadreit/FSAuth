@@ -158,6 +158,31 @@ class VaultSessionManager(
     fun databaseOrNull(): FSAuthDatabase? = activeDatabase
 
     /**
+     * Encrypts sensitive binary payloads (such as Passkey EC private keys) using the active
+     * unlocked session DEK with AES-256-GCM. Output format: `iv(12) || ciphertextWithTag`.
+     */
+    fun encryptWithSessionDek(plaintext: ByteArray, associatedData: ByteArray): ByteArray {
+        synchronized(lockMonitor) {
+            val dek = activeDek ?: throw VaultLockedException()
+            val encrypted = AesGcmCipher.encrypt(dek, plaintext, associatedData)
+            return encrypted.iv + encrypted.ciphertextWithTag
+        }
+    }
+
+    /**
+     * Decrypts a payload previously produced by [encryptWithSessionDek].
+     */
+    fun decryptWithSessionDek(blob: ByteArray, associatedData: ByteArray): ByteArray {
+        synchronized(lockMonitor) {
+            val dek = activeDek ?: throw VaultLockedException()
+            require(blob.size > AesGcmCipher.IV_LENGTH_BYTES) { "加密密钥数据已损坏" }
+            val iv = blob.copyOfRange(0, AesGcmCipher.IV_LENGTH_BYTES)
+            val cipherBytes = blob.copyOfRange(AesGcmCipher.IV_LENGTH_BYTES, blob.size)
+            return AesGcmCipher.decrypt(dek, AesGcmEncryptedData(iv, cipherBytes), associatedData)
+        }
+    }
+
+    /**
      * Immediately wipes the in-memory DEK, closes SQLCipher, invokes all lock listeners
      * (clearing search index & ViewModel plaintext state), and moves to LOCKED.
      */

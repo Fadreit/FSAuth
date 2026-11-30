@@ -8,6 +8,7 @@ import com.fsauth.app.crypto.InvalidMasterPasswordException
 import com.fsauth.app.crypto.KdfParams
 import com.fsauth.app.crypto.MemoryWiper
 import com.fsauth.app.crypto.PasswordKdf
+import com.fsauth.app.data.repository.PasskeyBackupRecord
 import com.fsauth.app.data.repository.PinyinSearchIndexer
 import com.fsauth.app.data.repository.SqlCipherVaultRepository
 import com.fsauth.app.domain.model.PasswordHistoryEntry
@@ -50,8 +51,26 @@ data class FsAuthBackupCipherHeader(
 )
 
 @Serializable
+data class BackupPasskeyDto(
+    val credentialId: String,
+    val rpId: String,
+    val rpName: String = "",
+    val userIdBase64Url: String = "",
+    val userName: String = "",
+    val privateKeyPkcs8Base64: String,
+    val signCount: Long = 0L,
+    val createdAtMillis: Long = 0L
+)
+
+data class DecodedFsAuthBackup(
+    val items: List<VaultItem>,
+    val passkeys: List<PasskeyBackupRecord> = emptyList()
+)
+
+@Serializable
 data class FsAuthBackupPayload(
-    val items: List<BackupVaultItemDto>
+    val items: List<BackupVaultItemDto>,
+    val passkeys: List<BackupPasskeyDto> = emptyList()
 )
 
 @Serializable
@@ -104,10 +123,14 @@ class FsAuthBackupCodec(
     fun encodeEncrypted(
         items: List<VaultItem>,
         password: CharArray,
-        exportedAtEpochSec: Long = System.currentTimeMillis() / 1000L
+        exportedAtEpochSec: Long = System.currentTimeMillis() / 1000L,
+        passkeys: List<PasskeyBackupRecord> = emptyList()
     ): String {
         require(password.isNotEmpty()) { "备份密码不能为空" }
-        val payloadObj = FsAuthBackupPayload(items = items.map { it.toBackupDto() })
+        val payloadObj = FsAuthBackupPayload(
+            items = items.map { it.toBackupDto() },
+            passkeys = passkeys.map { it.toBackupDto() }
+        )
         val plaintextBytes = compactJson.encodeToString(payloadObj).toByteArray(StandardCharsets.UTF_8)
         val salt = CryptoRandom.nextBytes(defaultKdfParams.saltLengthBytes)
         val key = kdf.deriveKey(password, salt, defaultKdfParams)
@@ -142,7 +165,10 @@ class FsAuthBackupCodec(
         }
     }
 
-    fun decodeEncrypted(rawEnvelopeJson: String, password: CharArray): List<VaultItem> {
+    fun decodeEncrypted(rawEnvelopeJson: String, password: CharArray): List<VaultItem> =
+        decodeEncryptedBundle(rawEnvelopeJson, password).items
+
+    fun decodeEncryptedBundle(rawEnvelopeJson: String, password: CharArray): DecodedFsAuthBackup {
         require(password.isNotEmpty()) { "请输入备份文件密码" }
         val cleanedText = rawEnvelopeJson.removePrefix("\uFEFF").trim()
         require(cleanedText.isNotEmpty()) { "所选 .fsauth 备份文件内容为空" }
@@ -195,7 +221,10 @@ class FsAuthBackupCodec(
             val payload = compactJson.decodeFromString<FsAuthBackupPayload>(
                 String(plaintextBytes, StandardCharsets.UTF_8)
             )
-            payload.items.map { it.toDomainModel() }
+            DecodedFsAuthBackup(
+                items = payload.items.map { it.toDomainModel() },
+                passkeys = payload.passkeys.map { it.toDomainRecord() }
+            )
         } finally {
             MemoryWiper.wipe(plaintextBytes)
         }
@@ -284,3 +313,25 @@ private fun BackupVaultItemDto.toDomainModel(): VaultItem {
         deletedAtMillis = deletedAtMillis
     )
 }
+
+private fun PasskeyBackupRecord.toBackupDto(): BackupPasskeyDto = BackupPasskeyDto(
+    credentialId = credentialId,
+    rpId = rpId,
+    rpName = rpName,
+    userIdBase64Url = userIdBase64Url,
+    userName = userName,
+    privateKeyPkcs8Base64 = privateKeyPkcs8Base64,
+    signCount = signCount,
+    createdAtMillis = createdAtMillis
+)
+
+private fun BackupPasskeyDto.toDomainRecord(): PasskeyBackupRecord = PasskeyBackupRecord(
+    credentialId = credentialId,
+    rpId = rpId,
+    rpName = rpName,
+    userIdBase64Url = userIdBase64Url,
+    userName = userName,
+    privateKeyPkcs8Base64 = privateKeyPkcs8Base64,
+    signCount = signCount,
+    createdAtMillis = createdAtMillis
+)

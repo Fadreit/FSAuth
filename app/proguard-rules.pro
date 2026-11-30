@@ -40,6 +40,8 @@
 -keep class com.fsauth.app.data.transfer.BackupVaultItemDto$Companion { *; }
 -keep class com.fsauth.app.data.transfer.BackupHistoryDto { *; }
 -keep class com.fsauth.app.data.transfer.BackupHistoryDto$Companion { *; }
+-keep class com.fsauth.app.data.transfer.BackupPasskeyDto { *; }
+-keep class com.fsauth.app.data.transfer.BackupPasskeyDto$Companion { *; }
 
 # Pinyin4j resource lookup
 -keep class net.sourceforge.pinyin4j.** { *; }

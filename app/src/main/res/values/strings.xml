@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">FSAuth</string>
+    <string name="passkey_provider_subtitle">本地加密保存通行密钥（Passkey）</string>
 </resources>

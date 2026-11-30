@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Button
@@ -548,8 +550,14 @@ fun BackupImportSheet(
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        val summaryText = buildString {
+                            append("检测到 ${importPreview.loginCount} 条账密、${importPreview.totpCount} 个验证器、${importPreview.noteCount} 条笔记")
+                            if (importPreview.passkeyCount > 0) {
+                                append("、${importPreview.passkeyCount} 个通行密钥")
+                            }
+                        }
                         Text(
-                            text = "检测到 ${importPreview.loginCount} 条账密、${importPreview.totpCount} 个验证器、${importPreview.noteCount} 条笔记",
+                            text = summaryText,
                             fontSize = 12.sp,
                             color = colors.textPrimary
                         )
@@ -713,39 +721,71 @@ fun PlaintextExportSheet(
 @Composable
 fun AutofillGuideSheet(onDismiss: () -> Unit) {
     val colors = FSAuthTheme.colors
+    val context = LocalContext.current
+    val supportsSystemPasskey = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE
     val guides = listOf(
+        "通行密钥（Passkey · Android 14+）" to if (supportsSystemPasskey) {
+            "系统设置 → 密码、通行密钥与自动填充 → 勾选 FSAuth 作为通行密钥提供方，即可在浏览器与应用本地保存并使用通行密钥。"
+        } else {
+            "当前系统版本低于 Android 14，系统级通行密钥接管需 Android 14 及以上；本地通行密钥记录与 .fsauth 加密备份仍可正常使用。"
+        },
         "HyperOS / MIUI" to "设置 → 更多设置 → 语言与输入法 → 自动填充服务选择 FSAuth，并开启后台弹出界面权限。",
         "ColorOS / Realme UI" to "设置 → 系统设置 → 键盘与输入法 → 自动填充服务选择 FSAuth。",
         "OriginOS / HarmonyOS" to "系统与更新 → 语言和输入法 → 自动填充服务切换为 FSAuth。"
     )
 
-    FSAuthBottomSheet(title = "自动填充设置说明", onDismiss = onDismiss) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            guides.forEach { (rom, desc) ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.bgSurfaceMuted)
-                        .border(1.dp, colors.borderHairline, RoundedCornerShape(12.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Text(rom, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-                    Text(desc, fontSize = 12.sp, lineHeight = 17.sp, color = colors.textSecondary)
-                }
-            }
-        }
-
-        Button(
-            onClick = onDismiss,
+    FSAuthBottomSheet(title = "自动填充与通行密钥设置", onDismiss = onDismiss) {
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 14.dp),
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("我知道了", fontWeight = FontWeight.SemiBold)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                guides.forEach { (rom, desc) ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.bgSurfaceMuted)
+                            .border(1.dp, colors.borderHairline, RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(rom, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                        Text(desc, fontSize = 12.sp, lineHeight = 17.sp, color = colors.textSecondary)
+                    }
+                }
+            }
+
+            if (supportsSystemPasskey) {
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            val intent = Intent(android.provider.Settings.ACTION_CREDENTIAL_PROVIDER).apply {
+                                data = Uri.parse("package:${context.packageName}")
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("前往系统开启通行密钥服务", color = colors.primary, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 14.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+            ) {
+                Text("我知道了", fontWeight = FontWeight.SemiBold)
+            }
         }
     }
 }

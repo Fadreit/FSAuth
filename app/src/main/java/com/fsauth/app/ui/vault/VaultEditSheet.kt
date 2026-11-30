@@ -67,6 +67,7 @@ fun VaultEditSheet(
     editingItem: VaultItem? = null,
     prefillTotpSecret: String = "",
     onUpdateGeneratorConfig: ((PasswordGenConfig) -> PasswordGenConfig) -> Unit,
+    onEditGeneratorPreview: (String) -> Unit,
     onRegeneratePassword: () -> Unit,
     onBeforeOpenGallery: () -> Unit = {},
     onDismiss: () -> Unit,
@@ -530,6 +531,7 @@ fun VaultEditSheet(
             preview = genPreview,
             confirmButtonText = "使用此密码",
             onUpdateConfig = onUpdateGeneratorConfig,
+            onEditPreview = onEditGeneratorPreview,
             onRegenerate = onRegeneratePassword,
             onConfirm = { generated ->
                 password = generated

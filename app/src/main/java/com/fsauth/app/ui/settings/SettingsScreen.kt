@@ -66,6 +66,7 @@ import com.fsauth.app.ui.theme.FSAuthTheme
 fun SettingsScreen(
     settings: SecuritySettings,
     vaultCount: Int,
+    passkeyCount: Int,
     totpCount: Int,
     trashCount: Int,
     onLock: () -> Unit,
@@ -126,6 +127,7 @@ fun SettingsScreen(
             item(key = "hero") {
                 VaultSummaryHeroCard(
                     vaultCount = vaultCount,
+                    passkeyCount = passkeyCount,
                     totpCount = totpCount,
                     trashCount = trashCount
                 )
@@ -264,8 +266,8 @@ fun SettingsScreen(
                         icon = Icons.Rounded.Smartphone,
                         iconBg = colors.tintSlateBg,
                         iconFg = colors.tintSlateFg,
-                        title = "自动填充设置",
-                        subtitle = "系统自动填充权限说明",
+                        title = "自动填充与通行密钥",
+                        subtitle = "系统自动填充与 Passkey 服务设置",
                         onClick = onOpenAutofillGuide
                     )
                     SettingsRowDivider()
@@ -321,6 +323,7 @@ fun SettingsScreen(
 @Composable
 private fun VaultSummaryHeroCard(
     vaultCount: Int,
+    passkeyCount: Int,
     totpCount: Int,
     trashCount: Int
 ) {
@@ -393,6 +396,13 @@ private fun VaultSummaryHeroCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             HeroMetricCell(value = vaultCount.toString(), label = "全部凭证", modifier = Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(22.dp)
+                    .background(colors.borderHairline)
+            )
+            HeroMetricCell(value = passkeyCount.toString(), label = "通行密钥", modifier = Modifier.weight(1f))
             Box(
                 modifier = Modifier
                     .width(1.dp)

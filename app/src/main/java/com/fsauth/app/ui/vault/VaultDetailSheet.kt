@@ -23,6 +23,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -37,10 +38,11 @@ import androidx.compose.ui.unit.sp
 import com.fsauth.app.crypto.TotpEngine
 import com.fsauth.app.domain.model.VaultItem
 import com.fsauth.app.domain.model.VaultItemType
+import com.fsauth.app.ui.components.AnimatedCopyChip
+import com.fsauth.app.ui.components.AnimatedCopyPrimaryButton
 import com.fsauth.app.ui.components.BrandAvatar
 import com.fsauth.app.ui.components.ColorizedPasswordText
 import com.fsauth.app.ui.components.FSAuthBottomSheet
-import com.fsauth.app.ui.components.FilterCapsuleChip
 import com.fsauth.app.ui.components.MicroTagBadge
 import com.fsauth.app.ui.components.TotpCountdownRing
 import com.fsauth.app.ui.theme.FSAuthTheme
@@ -59,6 +61,7 @@ fun VaultDetailSheet(
     val colors = FSAuthTheme.colors
     var revealPassword by remember(item.id) { mutableStateOf(true) }
     var showHistory by remember(item.id) { mutableStateOf(false) }
+    var totpCopyTick by remember(item.id) { mutableIntStateOf(0) }
 
     val isNote = item.type == VaultItemType.NOTE
     val isTotpOnly = item.type == VaultItemType.TOTP
@@ -144,10 +147,8 @@ fun VaultDetailSheet(
                         color = colors.textPrimary,
                         modifier = Modifier.weight(1f)
                     )
-                    FilterCapsuleChip(
-                        label = "复制",
-                        selected = false,
-                        onClick = { onCopy("账号", item.username, false, null) }
+                    AnimatedCopyChip(
+                        onCopy = { onCopy("账号", item.username, false, null) }
                     )
                 }
             }
@@ -181,13 +182,9 @@ fun VaultDetailSheet(
                                 )
                             }
                         }
-                        Button(
-                            onClick = { onCopy("${item.title} 密码", item.password, false, null) },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
-                        ) {
-                            Text("复制", fontSize = 12.sp)
-                        }
+                        AnimatedCopyPrimaryButton(
+                            onCopy = { onCopy("${item.title} 密码", item.password, false, null) }
+                        )
                     }
                 }
             }
@@ -204,7 +201,10 @@ fun VaultDetailSheet(
                             .clip(RoundedCornerShape(13.dp))
                             .background(colors.bgSurfaceMuted)
                             .border(1.dp, colors.borderHairline, RoundedCornerShape(13.dp))
-                            .clickable { onCopy("${item.title} 验证码", totpCode, true, item.totpSecret) }
+                            .clickable {
+                                onCopy("${item.title} 验证码", totpCode, true, item.totpSecret)
+                                totpCopyTick++
+                            }
                             .padding(horizontal = 13.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -223,10 +223,10 @@ fun VaultDetailSheet(
                             )
                             TotpCountdownRing(remainingSeconds = totpRemainingSeconds)
                         }
-                        FilterCapsuleChip(
-                            label = "复制",
-                            selected = true,
-                            onClick = { onCopy("${item.title} 验证码", totpCode, true, item.totpSecret) }
+                        AnimatedCopyChip(
+                            accent = true,
+                            externalTrigger = totpCopyTick,
+                            onCopy = { onCopy("${item.title} 验证码", totpCode, true, item.totpSecret) }
                         )
                     }
                 }
@@ -234,11 +234,22 @@ fun VaultDetailSheet(
 
             // Secure Note Body
             if (isNote) {
-                DetailFieldSection(
-                    label = "笔记内容",
-                    trailingActionText = "复制",
-                    onTrailingAction = { onCopy("笔记内容", item.noteContent, false, null) }
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "笔记内容",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textSecondary
+                        )
+                        AnimatedCopyChip(
+                            onCopy = { onCopy("笔记内容", item.noteContent, false, null) }
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -346,10 +357,8 @@ fun VaultDetailSheet(
                                         color = colors.textTertiary
                                     )
                                 }
-                                FilterCapsuleChip(
-                                    label = "复制",
-                                    selected = false,
-                                    onClick = { onCopy("历史密码", entry.password, false, null) }
+                                AnimatedCopyChip(
+                                    onCopy = { onCopy("历史密码", entry.password, false, null) }
                                 )
                             }
                         }

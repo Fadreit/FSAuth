@@ -57,6 +57,8 @@ import com.fsauth.app.ui.settings.ClipboardPickerSheet
 import com.fsauth.app.ui.settings.PlaintextExportSheet
 import com.fsauth.app.ui.settings.SettingsScreen
 import com.fsauth.app.ui.theme.FSAuthTheme
+import com.fsauth.app.ui.vault.CreateLocalPasskeySheet
+import com.fsauth.app.ui.vault.PasskeyDetailSheet
 import com.fsauth.app.ui.vault.PasswordGeneratorSheet
 import com.fsauth.app.ui.vault.TrashSheet
 import com.fsauth.app.ui.vault.VaultDetailSheet
@@ -161,6 +163,7 @@ fun FSAuthApp(
                     AppScene.MAIN -> when (state.activeTab) {
                         MainTab.VAULT -> VaultScreen(
                             items = state.vaultItems,
+                            passkeys = state.passkeys,
                             searchQuery = state.vaultSearchQuery,
                             activeFilterKey = state.vaultFilterKey,
                             fabExpanded = state.fabExpanded,
@@ -172,20 +175,26 @@ fun FSAuthApp(
                             onOpenGenerator = { viewModel.openSheet(ActiveSheet.Generator) },
                             onLock = viewModel::lockVault,
                             onItemClick = { item -> viewModel.openSheet(ActiveSheet.Detail(item.id)) },
+                            onPasskeyClick = { pk -> viewModel.openSheet(ActiveSheet.PasskeyDetail(pk.credentialId)) },
                             onQuickCopy = viewModel::copySensitive,
                             onCreateLogin = { viewModel.openSheet(ActiveSheet.Create(VaultItemType.LOGIN)) },
                             onScanQr = { viewModel.openSheet(ActiveSheet.QrScan) },
+                            onCreatePasskey = { viewModel.openSheet(ActiveSheet.CreatePasskey) },
                             onCreateNote = { viewModel.openSheet(ActiveSheet.Create(VaultItemType.NOTE)) }
                         )
 
                         MainTab.AUTHENTICATOR -> AuthenticatorScreen(
                             items = state.vaultItems,
                             searchQuery = state.authSearchQuery,
+                            fabExpanded = state.fabExpanded,
                             totpEpochSeconds = state.totpEpochSeconds,
                             totpRemainingSeconds = state.totpRemainingSeconds,
                             matchesSearch = viewModel::matchesSearch,
                             onSearchChange = viewModel::updateAuthSearch,
+                            onFabExpandedChange = viewModel::setFabExpanded,
                             onOpenQrScan = { viewModel.openSheet(ActiveSheet.QrScan) },
+                            onCreateManualTotp = { viewModel.openSheet(ActiveSheet.Create(VaultItemType.TOTP)) },
+                            onCreateLoginWithTotp = { viewModel.openSheet(ActiveSheet.Create(VaultItemType.LOGIN)) },
                             onLock = viewModel::lockVault,
                             onCopyCode = { label, code, secret ->
                                 viewModel.copySensitive(label, code, isTotp = true, totpSecret = secret)
@@ -196,6 +205,7 @@ fun FSAuthApp(
                         MainTab.SETTINGS -> SettingsScreen(
                             settings = state.settings,
                             vaultCount = state.vaultItems.size,
+                            passkeyCount = state.passkeys.size,
                             totpCount = state.vaultItems.count { it.hasTotp },
                             trashCount = state.trashItems.size,
                             onLock = viewModel::lockVault,
@@ -253,6 +263,7 @@ fun FSAuthApp(
                 genPreview = state.genPreview,
                 prefillTotpSecret = sheet.prefillTotp,
                 onUpdateGeneratorConfig = viewModel::updateGeneratorConfig,
+                onEditGeneratorPreview = viewModel::updateGeneratorPreview,
                 onRegeneratePassword = viewModel::regeneratePassword,
                 onBeforeOpenGallery = viewModel::prepareForExternalPicker,
                 onDismiss = viewModel::closeSheet,
@@ -269,6 +280,7 @@ fun FSAuthApp(
                         genPreview = state.genPreview,
                         editingItem = item,
                         onUpdateGeneratorConfig = viewModel::updateGeneratorConfig,
+                        onEditGeneratorPreview = viewModel::updateGeneratorPreview,
                         onRegeneratePassword = viewModel::regeneratePassword,
                         onBeforeOpenGallery = viewModel::prepareForExternalPicker,
                         onDismiss = viewModel::closeSheet,
@@ -277,10 +289,30 @@ fun FSAuthApp(
                 }
             }
 
+            is ActiveSheet.PasskeyDetail -> {
+                val passkey = state.passkeys.find { it.credentialId == sheet.credentialId }
+                if (passkey != null) {
+                    PasskeyDetailSheet(
+                        passkey = passkey,
+                        onCopy = { label, value ->
+                            viewModel.copySensitive(label, value, isTotp = false)
+                        },
+                        onDelete = { viewModel.deletePasskey(passkey.credentialId) },
+                        onDismiss = viewModel::closeSheet
+                    )
+                }
+            }
+
+            ActiveSheet.CreatePasskey -> CreateLocalPasskeySheet(
+                onCreate = viewModel::createLocalPasskey,
+                onDismiss = viewModel::closeSheet
+            )
+
             ActiveSheet.Generator -> PasswordGeneratorSheet(
                 config = state.genConfig,
                 preview = state.genPreview,
                 onUpdateConfig = viewModel::updateGeneratorConfig,
+                onEditPreview = viewModel::updateGeneratorPreview,
                 onRegenerate = viewModel::regeneratePassword,
                 onConfirm = { pw ->
                     viewModel.copySensitive("密码", pw, isTotp = false)

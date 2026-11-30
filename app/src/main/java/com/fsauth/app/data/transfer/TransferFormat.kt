@@ -1,5 +1,6 @@
 package com.fsauth.app.data.transfer
 
+import com.fsauth.app.data.repository.PasskeyBackupRecord
 import com.fsauth.app.domain.model.VaultItem
 
 enum class ImportSourceFormat(val label: String) {
@@ -27,8 +28,12 @@ data class ImportPreview(
     val totpCount: Int,
     val noteCount: Int,
     val duplicateTitles: List<String>,
-    val parsedItems: List<VaultItem>
+    val parsedItems: List<VaultItem>,
+    val parsedPasskeys: List<PasskeyBackupRecord> = emptyList()
 ) {
+    val passkeyCount: Int
+        get() = parsedPasskeys.size
+
     val totalCount: Int
-        get() = parsedItems.size
+        get() = parsedItems.size + parsedPasskeys.size
 }

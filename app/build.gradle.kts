@@ -24,8 +24,8 @@ android {
         applicationId = "com.fsauth.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 105
-        versionName = "1.0.5"
+        versionCode = 110
+        versionName = "1.1.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -137,9 +137,10 @@ dependencies {
     implementation(libs.androidx.camera.view)
     implementation(libs.zxing.core)
 
-    // Offline Pinyin & Autofill Inline Suggestions
+    // Offline Pinyin, Autofill Inline Suggestions & Android 14+ Passkey Provider
     implementation(libs.pinyin4j)
     implementation(libs.androidx.autofill)
+    implementation(libs.androidx.credentials)
 
     debugImplementation(libs.androidx.ui.tooling)
 
