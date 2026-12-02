@@ -1,5 +1,6 @@
 package com.fsauth.app.ui.vault
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,11 +16,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -32,6 +40,7 @@ import com.fsauth.app.domain.model.PasskeyCredential
 import com.fsauth.app.domain.model.VaultItem
 import com.fsauth.app.domain.model.VaultItemType
 import com.fsauth.app.ui.components.AnimatedCopyIconButton
+import com.fsauth.app.ui.components.BatchDeleteFloatingBar
 import com.fsauth.app.ui.components.BrandAvatar
 import com.fsauth.app.ui.components.BrandIconBadge
 import com.fsauth.app.ui.components.ExpandableFabOverlay
@@ -41,6 +50,8 @@ import com.fsauth.app.ui.components.FilterCapsuleChip
 import com.fsauth.app.ui.components.HairlineCard
 import com.fsauth.app.ui.components.HeaderIconButton
 import com.fsauth.app.ui.components.MicroTagBadge
+import com.fsauth.app.ui.components.SelectionCheckCircle
+import com.fsauth.app.ui.components.SelectionTopBar
 import com.fsauth.app.ui.theme.FSAuthTheme
 
 @Composable
@@ -64,9 +75,25 @@ fun VaultScreen(
     onScanQr: () -> Unit,
     onCreatePasskey: () -> Unit,
     onCreateNote: () -> Unit,
+    onBatchDelete: (vaultItemIds: Set<String>, passkeyIds: Set<String>) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = FSAuthTheme.colors
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedItemIds by remember { mutableStateOf(setOf<String>()) }
+    var selectedPasskeyIds by remember { mutableStateOf(setOf<String>()) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+
+    fun exitSelectionMode() {
+        selectionMode = false
+        selectedItemIds = emptySet()
+        selectedPasskeyIds = emptySet()
+        showBatchDeleteConfirm = false
+    }
+
+    BackHandler(enabled = selectionMode) {
+        exitSelectionMode()
+    }
 
     val filterChips = remember(items, passkeys) {
         val dynamicTags = items.flatMap { it.tags }.distinct().sorted()
@@ -121,6 +148,20 @@ fun VaultScreen(
     val starredItems = remember(filteredItems) { filteredItems.filter { it.starred } }
     val regularItems = remember(filteredItems) { filteredItems.filterNot { it.starred } }
     val isCompletelyEmpty = filteredItems.isEmpty() && filteredPasskeys.isEmpty()
+    val visibleItemIds = remember(filteredItems) { filteredItems.mapTo(HashSet()) { it.id } }
+    val visiblePasskeyIds = remember(filteredPasskeys) { filteredPasskeys.mapTo(HashSet()) { it.credentialId } }
+    val totalSelectedCount = selectedItemIds.size + selectedPasskeyIds.size
+    val allVisibleSelected = (visibleItemIds.isNotEmpty() || visiblePasskeyIds.isNotEmpty()) &&
+        visibleItemIds.all { it in selectedItemIds } &&
+        visiblePasskeyIds.all { it in selectedPasskeyIds }
+
+    fun toggleVaultItemSelection(id: String) {
+        selectedItemIds = if (id in selectedItemIds) selectedItemIds - id else selectedItemIds + id
+    }
+
+    fun togglePasskeySelection(id: String) {
+        selectedPasskeyIds = if (id in selectedPasskeyIds) selectedPasskeyIds - id else selectedPasskeyIds + id
+    }
 
     Box(
         modifier = modifier
@@ -136,23 +177,50 @@ fun VaultScreen(
                     .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    FSAuthBrandLockup()
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        HeaderIconButton(
-                            icon = Icons.Rounded.Key,
-                            contentDescription = "密码生成器",
-                            onClick = onOpenGenerator
-                        )
-                        HeaderIconButton(
-                            icon = Icons.Rounded.Lock,
-                            contentDescription = "锁定",
-                            onClick = onLock
-                        )
+                if (selectionMode) {
+                    SelectionTopBar(
+                        selectedCount = totalSelectedCount,
+                        allSelected = allVisibleSelected,
+                        onToggleSelectAll = {
+                            if (allVisibleSelected) {
+                                selectedItemIds = selectedItemIds - visibleItemIds
+                                selectedPasskeyIds = selectedPasskeyIds - visiblePasskeyIds
+                            } else {
+                                selectedItemIds = selectedItemIds + visibleItemIds
+                                selectedPasskeyIds = selectedPasskeyIds + visiblePasskeyIds
+                            }
+                        },
+                        onCancel = { exitSelectionMode() }
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        FSAuthBrandLockup()
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (items.isNotEmpty() || passkeys.isNotEmpty()) {
+                                HeaderIconButton(
+                                    icon = Icons.Rounded.Checklist,
+                                    contentDescription = "批量管理",
+                                    onClick = {
+                                        onFabExpandedChange(false)
+                                        selectionMode = true
+                                    }
+                                )
+                            }
+                            HeaderIconButton(
+                                icon = Icons.Rounded.Key,
+                                contentDescription = "密码生成器",
+                                onClick = onOpenGenerator
+                            )
+                            HeaderIconButton(
+                                icon = Icons.Rounded.Lock,
+                                contentDescription = "锁定",
+                                onClick = onLock
+                            )
+                        }
                     }
                 }
 
@@ -209,7 +277,17 @@ fun VaultScreen(
                             VaultItemCard(
                                 item = item,
                                 totpEpochSeconds = totpEpochSeconds,
-                                onClick = { onItemClick(item) },
+                                selectionMode = selectionMode,
+                                selected = item.id in selectedItemIds,
+                                onClick = {
+                                    if (selectionMode) toggleVaultItemSelection(item.id)
+                                    else onItemClick(item)
+                                },
+                                onLongClick = {
+                                    onFabExpandedChange(false)
+                                    selectionMode = true
+                                    selectedItemIds = selectedItemIds + item.id
+                                },
                                 onQuickCopy = onQuickCopy
                             )
                         }
@@ -223,7 +301,17 @@ fun VaultScreen(
                         items(filteredPasskeys, key = { "pk_${it.credentialId}" }) { passkey ->
                             PasskeyItemCard(
                                 passkey = passkey,
-                                onClick = { onPasskeyClick(passkey) },
+                                selectionMode = selectionMode,
+                                selected = passkey.credentialId in selectedPasskeyIds,
+                                onClick = {
+                                    if (selectionMode) togglePasskeySelection(passkey.credentialId)
+                                    else onPasskeyClick(passkey)
+                                },
+                                onLongClick = {
+                                    onFabExpandedChange(false)
+                                    selectionMode = true
+                                    selectedPasskeyIds = selectedPasskeyIds + passkey.credentialId
+                                },
                                 onQuickCopyUser = {
                                     onQuickCopy("${passkey.rpName} 账号", passkey.userName, false, null)
                                 }
@@ -242,7 +330,17 @@ fun VaultScreen(
                             VaultItemCard(
                                 item = item,
                                 totpEpochSeconds = totpEpochSeconds,
-                                onClick = { onItemClick(item) },
+                                selectionMode = selectionMode,
+                                selected = item.id in selectedItemIds,
+                                onClick = {
+                                    if (selectionMode) toggleVaultItemSelection(item.id)
+                                    else onItemClick(item)
+                                },
+                                onLongClick = {
+                                    onFabExpandedChange(false)
+                                    selectionMode = true
+                                    selectedItemIds = selectedItemIds + item.id
+                                },
                                 onQuickCopy = onQuickCopy
                             )
                         }
@@ -251,14 +349,60 @@ fun VaultScreen(
             }
         }
 
-        // Dynamic Animated Expandable FAB List
-        ExpandableFabOverlay(
-            expanded = fabExpanded,
-            onExpandedChange = onFabExpandedChange,
-            onCreateLogin = onCreateLogin,
-            onScanQr = onScanQr,
-            onCreatePasskey = onCreatePasskey,
-            onCreateNote = onCreateNote
+        if (selectionMode) {
+            BatchDeleteFloatingBar(
+                selectedCount = totalSelectedCount,
+                onDeleteClick = { showBatchDeleteConfirm = true },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+        } else {
+            // Dynamic Animated Expandable FAB List
+            ExpandableFabOverlay(
+                expanded = fabExpanded,
+                onExpandedChange = onFabExpandedChange,
+                onCreateLogin = onCreateLogin,
+                onScanQr = onScanQr,
+                onCreatePasskey = onCreatePasskey,
+                onCreateNote = onCreateNote
+            )
+        }
+    }
+
+    if (showBatchDeleteConfirm && totalSelectedCount > 0) {
+        val vaultCount = selectedItemIds.size
+        val passkeyCount = selectedPasskeyIds.size
+        val detailMessage = buildString {
+            if (vaultCount > 0) {
+                append("将把 $vaultCount 条凭证移入回收站（保留 30 天，可随时还原）。")
+            }
+            if (passkeyCount > 0) {
+                if (isNotEmpty()) append("\n")
+                append("同时永久删除 $passkeyCount 个通行密钥（不可恢复，除非有加密备份）。")
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            containerColor = colors.bgSurface,
+            title = { Text("确认删除所选项目", fontWeight = FontWeight.Bold, color = colors.textPrimary) },
+            text = { Text(detailMessage, fontSize = 13.5.sp, lineHeight = 20.sp, color = colors.textSecondary) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val itemsToDelete = selectedItemIds
+                        val passkeysToDelete = selectedPasskeyIds
+                        exitSelectionMode()
+                        onBatchDelete(itemsToDelete, passkeysToDelete)
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.danger)
+                ) {
+                    Text("确认删除", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) {
+                    Text("取消", color = colors.textSecondary)
+                }
+            }
         )
     }
 }
@@ -291,11 +435,19 @@ private fun SectionHeaderRow(title: String, count: Int) {
 @Composable
 private fun PasskeyItemCard(
     passkey: PasskeyCredential,
+    selectionMode: Boolean,
+    selected: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onQuickCopyUser: () -> Unit
 ) {
     val colors = FSAuthTheme.colors
-    HairlineCard(onClick = onClick) {
+    HairlineCard(
+        backgroundColor = if (selected) colors.primarySoft else colors.bgSurface,
+        borderColor = if (selected) colors.primarySoftBorder else colors.borderHairline,
+        onClick = onClick,
+        onLongClick = onLongClick
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -303,6 +455,9 @@ private fun PasskeyItemCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (selectionMode) {
+                SelectionCheckCircle(selected = selected)
+            }
             BrandIconBadge(
                 brandKey = passkey.brandKey,
                 fallbackTitle = passkey.rpName.ifBlank { passkey.rpId },
@@ -338,10 +493,12 @@ private fun PasskeyItemCard(
                 )
             }
 
-            AnimatedCopyIconButton(
-                contentDescription = "复制账号名",
-                onCopy = onQuickCopyUser
-            )
+            if (!selectionMode) {
+                AnimatedCopyIconButton(
+                    contentDescription = "复制账号名",
+                    onCopy = onQuickCopyUser
+                )
+            }
         }
     }
 }
@@ -350,7 +507,10 @@ private fun PasskeyItemCard(
 private fun VaultItemCard(
     item: VaultItem,
     totpEpochSeconds: Long,
+    selectionMode: Boolean,
+    selected: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onQuickCopy: (label: String, value: String, isTotp: Boolean, totpSecret: String?) -> Unit
 ) {
     val colors = FSAuthTheme.colors
@@ -367,7 +527,12 @@ private fun VaultItemCard(
         else -> item.password
     }
 
-    HairlineCard(onClick = onClick) {
+    HairlineCard(
+        backgroundColor = if (selected) colors.primarySoft else colors.bgSurface,
+        borderColor = if (selected) colors.primarySoftBorder else colors.borderHairline,
+        onClick = onClick,
+        onLongClick = onLongClick
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -375,6 +540,9 @@ private fun VaultItemCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (selectionMode) {
+                SelectionCheckCircle(selected = selected)
+            }
             BrandAvatar(item = item)
 
             Column(
@@ -413,17 +581,19 @@ private fun VaultItemCard(
                 )
             }
 
-            AnimatedCopyIconButton(
-                contentDescription = "复制$copyLabel",
-                onCopy = {
-                    onQuickCopy(
-                        "${item.title} $copyLabel",
-                        copyValue,
-                        isTotpOnly,
-                        if (isTotpOnly) item.totpSecret else null
-                    )
-                }
-            )
+            if (!selectionMode) {
+                AnimatedCopyIconButton(
+                    contentDescription = "复制$copyLabel",
+                    onCopy = {
+                        onQuickCopy(
+                            "${item.title} $copyLabel",
+                            copyValue,
+                            isTotpOnly,
+                            if (isTotpOnly) item.totpSecret else null
+                        )
+                    }
+                )
+            }
         }
     }
 }

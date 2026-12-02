@@ -1,5 +1,6 @@
 package com.fsauth.app.ui.authenticator
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -17,17 +18,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,7 +48,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fsauth.app.crypto.TotpEngine
 import com.fsauth.app.domain.model.VaultItem
+import com.fsauth.app.domain.model.VaultItemType
 import com.fsauth.app.ui.components.AnimatedCopyChip
+import com.fsauth.app.ui.components.BatchDeleteFloatingBar
 import com.fsauth.app.ui.components.BrandAvatar
 import com.fsauth.app.ui.components.ExpandableFabMenuOverlay
 import com.fsauth.app.ui.components.FSAuthBrandLockup
@@ -50,6 +59,8 @@ import com.fsauth.app.ui.components.FabMenuOption
 import com.fsauth.app.ui.components.GlobalTotpTimerBar
 import com.fsauth.app.ui.components.HairlineCard
 import com.fsauth.app.ui.components.HeaderIconButton
+import com.fsauth.app.ui.components.SelectionCheckCircle
+import com.fsauth.app.ui.components.SelectionTopBar
 import com.fsauth.app.ui.components.TotpCountdownRing
 import com.fsauth.app.ui.theme.FSAuthTheme
 
@@ -69,11 +80,33 @@ fun AuthenticatorScreen(
     onLock: () -> Unit,
     onCopyCode: (label: String, code: String, totpSecret: String) -> Unit,
     onOpenDetail: (VaultItem) -> Unit,
+    onExportTotpQr: (VaultItem) -> Unit,
+    onBatchDelete: (Set<String>) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = FSAuthTheme.colors
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(setOf<String>()) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+
     val totpItems = remember(items, searchQuery) {
         items.filter { it.hasTotp && matchesSearch(it, searchQuery) }
+    }
+    val visibleIds = remember(totpItems) { totpItems.mapTo(HashSet()) { it.id } }
+    val allVisibleSelected = visibleIds.isNotEmpty() && visibleIds.all { it in selectedIds }
+
+    fun exitSelectionMode() {
+        selectionMode = false
+        selectedIds = emptySet()
+        showBatchDeleteConfirm = false
+    }
+
+    fun toggleSelection(id: String) {
+        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+    }
+
+    BackHandler(enabled = selectionMode) {
+        exitSelectionMode()
     }
 
     val fabOptions = listOf(
@@ -126,23 +159,48 @@ fun AuthenticatorScreen(
                     .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    FSAuthBrandLockup()
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        HeaderIconButton(
-                            icon = Icons.Rounded.QrCodeScanner,
-                            contentDescription = "扫码添加验证器",
-                            onClick = onOpenQrScan
-                        )
-                        HeaderIconButton(
-                            icon = Icons.Rounded.Lock,
-                            contentDescription = "锁定",
-                            onClick = onLock
-                        )
+                if (selectionMode) {
+                    SelectionTopBar(
+                        selectedCount = selectedIds.size,
+                        allSelected = allVisibleSelected,
+                        onToggleSelectAll = {
+                            selectedIds = if (allVisibleSelected) {
+                                selectedIds - visibleIds
+                            } else {
+                                selectedIds + visibleIds
+                            }
+                        },
+                        onCancel = { exitSelectionMode() }
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        FSAuthBrandLockup()
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (items.any { it.hasTotp }) {
+                                HeaderIconButton(
+                                    icon = Icons.Rounded.Checklist,
+                                    contentDescription = "批量管理",
+                                    onClick = {
+                                        onFabExpandedChange(false)
+                                        selectionMode = true
+                                    }
+                                )
+                            }
+                            HeaderIconButton(
+                                icon = Icons.Rounded.QrCodeScanner,
+                                contentDescription = "扫码添加验证器",
+                                onClick = onOpenQrScan
+                            )
+                            HeaderIconButton(
+                                icon = Icons.Rounded.Lock,
+                                contentDescription = "锁定",
+                                onClick = onLock
+                            )
+                        }
                     }
                 }
 
@@ -179,20 +237,75 @@ fun AuthenticatorScreen(
                             item = item,
                             totpEpochSeconds = totpEpochSeconds,
                             remainingSeconds = totpRemainingSeconds,
+                            selectionMode = selectionMode,
+                            selected = item.id in selectedIds,
+                            onToggleSelect = { toggleSelection(item.id) },
+                            onLongClick = {
+                                onFabExpandedChange(false)
+                                selectionMode = true
+                                selectedIds = selectedIds + item.id
+                            },
                             onCopy = { code -> onCopyCode("${item.title} 验证码", code, item.totpSecret) },
-                            onOpenDetail = { onOpenDetail(item) }
+                            onOpenDetail = { onOpenDetail(item) },
+                            onExportQr = { onExportTotpQr(item) }
                         )
                     }
                 }
             }
         }
 
-        // Bottom-right "+" Expandable FAB retained on Authenticator screen
-        ExpandableFabMenuOverlay(
-            expanded = fabExpanded,
-            onExpandedChange = onFabExpandedChange,
-            menuTitle = "添加验证器",
-            options = fabOptions
+        if (selectionMode) {
+            BatchDeleteFloatingBar(
+                selectedCount = selectedIds.size,
+                onDeleteClick = { showBatchDeleteConfirm = true },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+        } else {
+            // Bottom-right "+" Expandable FAB retained on Authenticator screen
+            ExpandableFabMenuOverlay(
+                expanded = fabExpanded,
+                onExpandedChange = onFabExpandedChange,
+                menuTitle = "添加验证器",
+                options = fabOptions
+            )
+        }
+    }
+
+    if (showBatchDeleteConfirm && selectedIds.isNotEmpty()) {
+        val selectedList = items.filter { it.id in selectedIds }
+        val standaloneCount = selectedList.count { it.type == VaultItemType.TOTP }
+        val loginBoundCount = selectedList.count { it.type != VaultItemType.TOTP }
+        val msg = buildString {
+            if (standaloneCount > 0) {
+                append("将把 $standaloneCount 个独立验证器移入回收站（保留 30 天，可还原）。")
+            }
+            if (loginBoundCount > 0) {
+                if (isNotEmpty()) append("\n")
+                append("将为 $loginBoundCount 个登录账号移除两步验证（保留原账号和密码，不会删除账号本身）。")
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            containerColor = colors.bgSurface,
+            title = { Text("确认删除所选验证器", fontWeight = FontWeight.Bold, color = colors.textPrimary) },
+            text = { Text(msg, fontSize = 13.5.sp, lineHeight = 20.sp, color = colors.textSecondary) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val ids = selectedIds
+                        exitSelectionMode()
+                        onBatchDelete(ids)
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.danger)
+                ) {
+                    Text("确认删除", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) {
+                    Text("取消", color = colors.textSecondary)
+                }
+            }
         )
     }
 }
@@ -202,8 +315,13 @@ private fun AuthenticatorTotpCard(
     item: VaultItem,
     totpEpochSeconds: Long,
     remainingSeconds: Int,
+    selectionMode: Boolean,
+    selected: Boolean,
+    onToggleSelect: () -> Unit,
+    onLongClick: () -> Unit,
     onCopy: (String) -> Unit,
-    onOpenDetail: () -> Unit
+    onOpenDetail: () -> Unit,
+    onExportQr: () -> Unit
 ) {
     val colors = FSAuthTheme.colors
     var cardCopyTick by remember(item.id) { mutableIntStateOf(0) }
@@ -217,10 +335,17 @@ private fun AuthenticatorTotpCard(
 
     HairlineCard(
         cornerRadius = 16.dp,
+        backgroundColor = if (selected) colors.primarySoft else colors.bgSurface,
+        borderColor = if (selected) colors.primarySoftBorder else colors.borderHairline,
         onClick = {
-            onCopy(code)
-            cardCopyTick++
-        }
+            if (selectionMode) {
+                onToggleSelect()
+            } else {
+                onCopy(code)
+                cardCopyTick++
+            }
+        },
+        onLongClick = onLongClick
     ) {
         Column(
             modifier = Modifier
@@ -228,7 +353,7 @@ private fun AuthenticatorTotpCard(
                 .padding(horizontal = 15.dp, vertical = 13.dp),
             verticalArrangement = Arrangement.spacedBy(11.dp)
         ) {
-            // Tier 1: Identity + Ring + Overflow menu
+            // Tier 1: Identity + Ring + QR Export + Overflow menu
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -239,6 +364,9 @@ private fun AuthenticatorTotpCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    if (selectionMode) {
+                        SelectionCheckCircle(selected = selected)
+                    }
                     BrandAvatar(item = item, size = 34.dp, cornerRadius = 10.dp)
                     Column(modifier = Modifier.weight(1f)) {
                         Row(
@@ -268,24 +396,40 @@ private fun AuthenticatorTotpCard(
                     }
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    TotpCountdownRing(remainingSeconds = remainingSeconds, size = 28.dp)
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onOpenDetail),
-                        contentAlignment = Alignment.Center
+                if (!selectionMode) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "查看详情",
-                            tint = colors.textTertiary,
-                            modifier = Modifier.size(17.dp)
-                        )
+                        TotpCountdownRing(remainingSeconds = remainingSeconds, size = 28.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onExportQr),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.QrCode2,
+                                contentDescription = "导出二维码",
+                                tint = colors.textTertiary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onOpenDetail),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "查看详情",
+                                tint = colors.textTertiary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -327,11 +471,13 @@ private fun AuthenticatorTotpCard(
                     }
                 }
 
-                AnimatedCopyChip(
-                    showCopyIcon = true,
-                    externalTrigger = cardCopyTick,
-                    onCopy = { onCopy(code) }
-                )
+                if (!selectionMode) {
+                    AnimatedCopyChip(
+                        showCopyIcon = true,
+                        externalTrigger = cardCopyTick,
+                        onCopy = { onCopy(code) }
+                    )
+                }
             }
         }
     }

@@ -25,7 +25,9 @@ data class MasterKeyMetadata(
     val wrappedDekIvBase64: String,
     val wrappedDekCiphertextBase64: String,
     val biometricWrappedDekIvBase64: String? = null,
-    val biometricWrappedDekCiphertextBase64: String? = null
+    val biometricWrappedDekCiphertextBase64: String? = null,
+    val quickUnlockWrappedDekIvBase64: String? = null,
+    val quickUnlockWrappedDekCiphertextBase64: String? = null
 ) {
     fun toKdfParams(): KdfParams = KdfParams(
         version = version,
@@ -271,6 +273,38 @@ class VaultKeyManager(
             existing.copy(
                 biometricWrappedDekIvBase64 = null,
                 biometricWrappedDekCiphertextBase64 = null
+            )
+        )
+    }
+
+    fun saveQuickUnlockWrappedDek(encrypted: AesGcmEncryptedData) {
+        val existing = storage.read() ?: throw VaultNotInitializedException()
+        storage.write(
+            existing.copy(
+                quickUnlockWrappedDekIvBase64 = encodeBase64(encrypted.iv),
+                quickUnlockWrappedDekCiphertextBase64 = encodeBase64(encrypted.ciphertextWithTag)
+            )
+        )
+    }
+
+    fun readQuickUnlockWrappedDek(): AesGcmEncryptedData? {
+        val existing = storage.read() ?: return null
+        val iv = existing.quickUnlockWrappedDekIvBase64 ?: return null
+        val ct = existing.quickUnlockWrappedDekCiphertextBase64 ?: return null
+        return AesGcmEncryptedData(iv = decodeBase64(iv), ciphertextWithTag = decodeBase64(ct))
+    }
+
+    fun hasQuickUnlockWrappedDek(): Boolean = readQuickUnlockWrappedDek() != null
+
+    fun clearQuickUnlockWrappedDek() {
+        val existing = storage.read() ?: return
+        if (existing.quickUnlockWrappedDekIvBase64 == null && existing.quickUnlockWrappedDekCiphertextBase64 == null) {
+            return
+        }
+        storage.write(
+            existing.copy(
+                quickUnlockWrappedDekIvBase64 = null,
+                quickUnlockWrappedDekCiphertextBase64 = null
             )
         )
     }

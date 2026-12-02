@@ -42,19 +42,24 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.fsauth.app.crypto.TotpEngine
 import com.fsauth.app.data.repository.DomainMatcher
 import com.fsauth.app.domain.model.VaultItem
 import com.fsauth.app.domain.model.VaultItemType
@@ -67,7 +72,10 @@ import com.fsauth.app.ui.components.FSAuthSearchBar
 import com.fsauth.app.ui.components.FilterCapsuleChip
 import com.fsauth.app.ui.components.HairlineCard
 import com.fsauth.app.ui.components.MicroTagBadge
+import com.fsauth.app.ui.components.TotpCountdownRing
 import com.fsauth.app.ui.theme.FSAuthTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 @Composable
 private fun AutofillOverlayBackdrop(
@@ -124,12 +132,14 @@ private fun AutofillOverlayBackdrop(
 }
 
 /**
- * In-overlay credential picker with search (including Pinyin) and an automatic first-use
- * binding prompt whenever the user picks a credential not yet bound to the target site/app.
+ * In-overlay credential & 2FA OTP picker with dedicated multi-candidate matching section,
+ * instant full-vault search (including Pinyin), live 2FA code preview in OTP mode,
+ * and automatic first-use binding prompt for unbound items.
  */
 @Composable
 fun AutofillPickerSheet(
     items: List<VaultItem>,
+    isOtpMode: Boolean = false,
     targetPackage: String?,
     targetDomain: String?,
     targetDescriptor: AutofillBindingHelper.TargetDescriptor?,
@@ -140,9 +150,29 @@ fun AutofillPickerSheet(
     val colors = FSAuthTheme.colors
     var searchQuery by remember { mutableStateOf("") }
     var pendingBindItem by remember { mutableStateOf<VaultItem?>(null) }
+    var epochSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
+    var remainingSec by remember { mutableIntStateOf(TotpEngine.remainingSeconds(epochSec)) }
+
+    LaunchedEffect(isOtpMode) {
+        if (!isOtpMode) return@LaunchedEffect
+        while (isActive) {
+            val now = System.currentTimeMillis() / 1000L
+            epochSec = now
+            remainingSec = TotpEngine.remainingSeconds(now)
+            delay(1000L)
+        }
+    }
 
     val filtered = remember(items, searchQuery) {
         if (searchQuery.isBlank()) items else items.filter { matchesSearch(it, searchQuery) }
+    }
+    val boundCandidates = remember(filtered, targetPackage, targetDomain, targetDescriptor) {
+        if (targetDescriptor == null) emptyList()
+        else filtered.filter { AutofillBindingHelper.isBoundToTarget(it, targetPackage, targetDomain) }
+    }
+    val otherCandidates = remember(filtered, boundCandidates) {
+        val boundIds = boundCandidates.mapTo(HashSet()) { it.id }
+        filtered.filterNot { it.id in boundIds }
     }
 
     AutofillOverlayBackdrop(onDismiss = onDismiss) {
@@ -177,7 +207,7 @@ fun AutofillPickerSheet(
                     FSAuthEmblem(height = 24.dp)
                     Column {
                         Text(
-                            text = "选择 FSAuth 凭证",
+                            text = if (isOtpMode) "选择两步验证码" else "选择 FSAuth 凭证",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             color = colors.textPrimary
@@ -207,7 +237,7 @@ fun AutofillPickerSheet(
                 FSAuthSearchBar(
                     query = searchQuery,
                     onQueryChange = { searchQuery = it },
-                    placeholder = "搜索凭证（支持拼音首字母）"
+                    placeholder = if (isOtpMode) "搜索验证器或账号" else "搜索凭证或账号"
                 )
 
                 if (filtered.isEmpty()) {
@@ -218,7 +248,11 @@ fun AutofillPickerSheet(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (items.isEmpty()) "凭证库中暂无账号密码凭证" else "未找到匹配凭证",
+                            text = when {
+                                items.isEmpty() && isOtpMode -> "凭证库中暂无 2FA 验证器"
+                                items.isEmpty() -> "凭证库中暂无账号密码凭证"
+                                else -> "未找到匹配项"
+                            },
                             fontSize = 13.sp,
                             color = colors.textTertiary
                         )
@@ -227,97 +261,168 @@ fun AutofillPickerSheet(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 360.dp),
+                            .heightIn(max = 380.dp),
                         contentPadding = PaddingValues(bottom = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(filtered, key = { it.id }) { item ->
-                            val isBound = AutofillBindingHelper.isBoundToTarget(
-                                item = item,
-                                packageName = targetPackage,
-                                webDomain = targetDomain
-                            )
-                            HairlineCard(
-                                cornerRadius = 14.dp,
-                                onClick = {
-                                    if (!isBound && targetDescriptor != null) {
-                                        pendingBindItem = item
-                                    } else {
-                                        onFillItem(item, false)
-                                    }
+                        if (boundCandidates.isNotEmpty()) {
+                            item(key = "section_matched") {
+                                Text(
+                                    text = "匹配当前页面（${boundCandidates.size}）",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.primary,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
+                            }
+                            items(boundCandidates, key = { "bound_${it.id}" }) { item ->
+                                PickerCandidateCard(
+                                    item = item,
+                                    isBound = true,
+                                    isOtpMode = isOtpMode,
+                                    epochSec = epochSec,
+                                    remainingSec = remainingSec,
+                                    hasTarget = targetDescriptor != null,
+                                    onClick = { onFillItem(item, false) }
+                                )
+                            }
+                        }
+
+                        if (otherCandidates.isNotEmpty()) {
+                            if (boundCandidates.isNotEmpty()) {
+                                item(key = "section_other") {
+                                    Text(
+                                        text = if (isOtpMode) "其他验证器（${otherCandidates.size}）" else "全部其他凭证（${otherCandidates.size}）",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.textTertiary,
+                                        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 2.dp)
+                                    )
                                 }
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(11.dp)
-                                ) {
-                                    BrandAvatar(item = item, size = 38.dp, cornerRadius = 11.dp)
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Text(
-                                                text = item.title,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = colors.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                            if (item.hasTotp) {
-                                                MicroTagBadge(label = "2FA", accent = true)
-                                            }
-                                        }
-                                        Text(
-                                            text = item.username.ifBlank { item.url.ifBlank { "无用户名" } },
-                                            fontSize = 12.sp,
-                                            color = colors.textSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    if (isBound) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(7.dp))
-                                                .background(colors.successSoft)
-                                                .padding(horizontal = 7.dp, vertical = 3.dp)
-                                        ) {
-                                            Text(
-                                                text = "已绑定",
-                                                fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = colors.success
-                                            )
-                                        }
-                                    } else if (targetDescriptor != null) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(7.dp))
-                                                .background(colors.bgSurfaceMuted)
-                                                .border(1.dp, colors.borderHairline, RoundedCornerShape(7.dp))
-                                                .padding(horizontal = 7.dp, vertical = 3.dp)
-                                        ) {
-                                            Text(
-                                                text = "未绑定",
-                                                fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = colors.textTertiary
-                                            )
+                            }
+                            items(otherCandidates, key = { "other_${it.id}" }) { item ->
+                                PickerCandidateCard(
+                                    item = item,
+                                    isBound = false,
+                                    isOtpMode = isOtpMode,
+                                    epochSec = epochSec,
+                                    remainingSec = remainingSec,
+                                    hasTarget = targetDescriptor != null,
+                                    onClick = {
+                                        if (targetDescriptor != null) {
+                                            pendingBindItem = item
+                                        } else {
+                                            onFillItem(item, false)
                                         }
                                     }
-                                }
+                                )
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PickerCandidateCard(
+    item: VaultItem,
+    isBound: Boolean,
+    isOtpMode: Boolean,
+    epochSec: Long,
+    remainingSec: Int,
+    hasTarget: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = FSAuthTheme.colors
+    HairlineCard(
+        cornerRadius = 14.dp,
+        borderColor = if (isBound) colors.primarySoftBorder else colors.borderHairline,
+        onClick = onClick
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(11.dp)
+        ) {
+            BrandAvatar(item = item, size = 38.dp, cornerRadius = 11.dp)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = item.title,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (!isOtpMode && item.hasTotp) {
+                        MicroTagBadge(label = "2FA", accent = true)
+                    }
+                }
+                Text(
+                    text = item.username.ifBlank { item.url.ifBlank { "无用户名" } },
+                    fontSize = 12.sp,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (isOtpMode && item.hasTotp) {
+                val liveCode = remember(item.totpSecret, epochSec) {
+                    TotpEngine.generateCode(item.totpSecret, epochSec)
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = liveCode,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = if (remainingSec <= 5) colors.danger else colors.primary
+                    )
+                    TotpCountdownRing(remainingSeconds = remainingSec, size = 24.dp)
+                }
+            } else if (isBound) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(colors.successSoft)
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "已绑定",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.success
+                    )
+                }
+            } else if (hasTarget) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(colors.bgSurfaceMuted)
+                        .border(1.dp, colors.borderHairline, RoundedCornerShape(7.dp))
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "未绑定",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.textTertiary
+                    )
                 }
             }
         }
@@ -571,7 +676,7 @@ fun AutofillSaveConfirmSheet(
                         }
                     }
                     Text(
-                        text = "纯本地 SQLCipher 加密存储，零联网上传",
+                        text = "加密保存于本机，不上传云端",
                         fontSize = 11.5.sp,
                         color = colors.textSecondary
                     )

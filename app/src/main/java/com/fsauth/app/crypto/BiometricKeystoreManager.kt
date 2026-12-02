@@ -55,17 +55,65 @@ class BiometricKeystoreManager {
     }
 
     fun deleteKey() {
+        deleteKeyAlias(KEY_ALIAS)
+    }
+
+    /**
+     * Optional device-bound Keystore wrapper (no biometric prompt required) used ONLY when the user
+     * explicitly disables "Require verification on app launch". The underlying SQLCipher vault stays
+     * fully encrypted on disk, and Autofill / sensitive exports still verify identity independently.
+     */
+    fun wrapQuickUnlockDek(dek: ByteArray): AesGcmEncryptedData {
+        val key = generateQuickUnlockKey()
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv.copyOf()
+        val ciphertext = cipher.doFinal(dek)
+        return AesGcmEncryptedData(iv = iv, ciphertextWithTag = ciphertext)
+    }
+
+    fun unwrapQuickUnlockDek(encrypted: AesGcmEncryptedData): ByteArray {
+        val key = getExistingKeyAlias(QUICK_UNLOCK_KEY_ALIAS)
+            ?: throw IllegalStateException("免验证解锁密钥不存在")
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, encrypted.iv))
+        return cipher.doFinal(encrypted.ciphertextWithTag)
+    }
+
+    fun deleteQuickUnlockKey() {
+        deleteKeyAlias(QUICK_UNLOCK_KEY_ALIAS)
+    }
+
+    private fun deleteKeyAlias(alias: String) {
         runCatching {
             val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            if (keyStore.containsAlias(KEY_ALIAS)) {
-                keyStore.deleteEntry(KEY_ALIAS)
+            if (keyStore.containsAlias(alias)) {
+                keyStore.deleteEntry(alias)
             }
         }
     }
 
-    private fun getExistingKey(): SecretKey? {
+    private fun getExistingKey(): SecretKey? = getExistingKeyAlias(KEY_ALIAS)
+
+    private fun getExistingKeyAlias(alias: String): SecretKey? {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        return keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+        return keyStore.getKey(alias, null) as? SecretKey
+    }
+
+    private fun generateQuickUnlockKey(): SecretKey {
+        deleteKeyAlias(QUICK_UNLOCK_KEY_ALIAS)
+        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            QUICK_UNLOCK_KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setUserAuthenticationRequired(false)
+            .build()
+        keyGenerator.init(spec)
+        return keyGenerator.generateKey()
     }
 
     private fun generateNewKey(): SecretKey {
@@ -92,6 +140,7 @@ class BiometricKeystoreManager {
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "fsauth_biometric_dek_wrapper_v1"
+        private const val QUICK_UNLOCK_KEY_ALIAS = "fsauth_quick_open_dek_wrapper_v1"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_TAG_BITS = 128
     }

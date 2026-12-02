@@ -31,6 +31,7 @@ import com.fsauth.app.domain.util.PasswordGenerator
 import com.fsauth.app.service.AutoLockController
 import com.fsauth.app.service.ClipboardSecurityManager
 import com.fsauth.app.service.OfflineQrDecoder
+import com.fsauth.app.service.OfflineQrGenerator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +58,11 @@ enum class MainTab(val label: String) {
     SETTINGS("设置")
 }
 
+sealed interface PendingSensitiveAction {
+    data object DisableLaunchAuth : PendingSensitiveAction
+    data class ExportTotpQr(val itemId: String) : PendingSensitiveAction
+}
+
 sealed interface ActiveSheet {
     data class Detail(val itemId: String) : ActiveSheet
     data class Create(val initialType: VaultItemType, val prefillTotp: String = "") : ActiveSheet
@@ -70,6 +76,8 @@ sealed interface ActiveSheet {
     data object Trash : ActiveSheet
     data object AutofillGuide : ActiveSheet
     data object QrScan : ActiveSheet
+    data class TotpQrExport(val itemId: String) : ActiveSheet
+    data class VerifyIdentity(val action: PendingSensitiveAction) : ActiveSheet
     data object AutoLockPicker : ActiveSheet
     data object ClipboardPicker : ActiveSheet
     data object About : ActiveSheet
@@ -104,6 +112,8 @@ data class FSAuthUiState(
     val autoBiometricTriggerId: Int = 0,
     val periodicMasterCheckRequired: Boolean = false,
     val biometricHardwareEnrolled: Boolean = false,
+    val isSensitiveAuthBusy: Boolean = false,
+    val sensitiveAuthError: String? = null,
     val importPreview: ImportPreview? = null,
     val transferBusy: Boolean = false,
     val transferError: String? = null,
@@ -122,22 +132,32 @@ class FSAuthViewModel @Inject constructor(
     private val autoLockController: AutoLockController
 ) : ViewModel() {
 
+    private val initialCachedSettings = settingsStore.peekCachedSettings()
+
     private val initialScene = when (sessionManager.sessionState.value) {
         VaultSessionState.UNINITIALIZED -> AppScene.ONBOARDING
         VaultSessionState.LOCKED -> AppScene.LOCK
         VaultSessionState.UNLOCKED -> AppScene.MAIN
     }
 
+    private val willAttemptQuickAutoUnlock =
+        initialScene == AppScene.LOCK &&
+            !initialCachedSettings.requireLaunchAuth &&
+            sessionManager.hasQuickUnlockEnrolled()
+
     @Volatile
     private var suppressNextAutoBiometric = false
+
+    @Volatile
+    private var manuallyLockedInSession = false
 
     private var nextSnackbarEventId = 0L
 
     private val _uiState = MutableStateFlow(
         FSAuthUiState(
             scene = initialScene,
-            settings = settingsStore.peekCachedSettings(),
-            autoBiometricTriggerId = if (initialScene == AppScene.LOCK) 1 else 0,
+            settings = initialCachedSettings,
+            autoBiometricTriggerId = if (initialScene == AppScene.LOCK && !willAttemptQuickAutoUnlock) 1 else 0,
             isVaultInitialized = sessionManager.isVaultInitialized(),
             biometricHardwareEnrolled = sessionManager.hasBiometricEnrolled()
         )
@@ -145,13 +165,30 @@ class FSAuthViewModel @Inject constructor(
     val uiState: StateFlow<FSAuthUiState> = _uiState.asStateFlow()
 
     init {
-        // 1. Ensure settings mirror/DataStore self-heals on startup and observe persisted settings
+        // 1. Ensure settings mirror/DataStore self-heals on startup, attempt quick-open if launch
+        //    verification is turned off, and observe persisted settings
         viewModelScope.launch {
-            runCatching { settingsStore.load() }
-                .onSuccess { initialLoaded ->
-                    _uiState.update { it.copy(settings = initialLoaded) }
+            val initialLoaded = runCatching { settingsStore.load() }.getOrElse { initialCachedSettings }
+            _uiState.update { it.copy(settings = initialLoaded) }
+
+            if (!manuallyLockedInSession &&
+                sessionManager.sessionState.value == VaultSessionState.LOCKED &&
+                !initialLoaded.requireLaunchAuth &&
+                sessionManager.hasQuickUnlockEnrolled()
+            ) {
+                val autoUnlocked = withContext(Dispatchers.Default) {
+                    sessionManager.tryAutoUnlockWithoutPrompt()
+                }
+                if (!autoUnlocked) {
+                    _uiState.update {
+                        it.copy(autoBiometricTriggerId = it.autoBiometricTriggerId + 1)
+                    }
                     refreshPeriodicCheckFlag(initialLoaded)
                 }
+            } else {
+                refreshPeriodicCheckFlag(initialLoaded)
+            }
+
             settingsStore.settingsFlow.collect { loadedSettings ->
                 _uiState.update { it.copy(settings = loadedSettings) }
                 refreshPeriodicCheckFlag(loadedSettings)
@@ -202,6 +239,7 @@ class FSAuthViewModel @Inject constructor(
                     }
                     VaultSessionState.UNLOCKED -> {
                         suppressNextAutoBiometric = false
+                        manuallyLockedInSession = false
                         val unlockedFromLock = _uiState.value.scene == AppScene.LOCK
                         val onboardingDone = unlockedFromLock || settingsStore.isOnboardingCompleted()
                         if (unlockedFromLock) {
@@ -481,6 +519,7 @@ class FSAuthViewModel @Inject constructor(
 
     fun lockVault() {
         suppressNextAutoBiometric = true
+        manuallyLockedInSession = true
         sessionManager.lock()
     }
 
@@ -523,7 +562,15 @@ class FSAuthViewModel @Inject constructor(
     }
 
     fun closeSheet() {
-        _uiState.update { it.copy(activeSheet = null, importPreview = null, transferError = null) }
+        _uiState.update {
+            it.copy(
+                activeSheet = null,
+                importPreview = null,
+                transferError = null,
+                sensitiveAuthError = null,
+                isSensitiveAuthBusy = false
+            )
+        }
     }
 
     fun updateVaultSearch(query: String) {
@@ -545,6 +592,154 @@ class FSAuthViewModel @Inject constructor(
 
     fun setThemeMode(mode: AppThemeMode) {
         updateSettings { it.copy(themeMode = mode) }
+    }
+
+    fun toggleRequireLaunchAuth() {
+        val current = _uiState.value.settings
+        if (current.requireLaunchAuth) {
+            requestSensitiveAction(PendingSensitiveAction.DisableLaunchAuth)
+        } else {
+            viewModelScope.launch {
+                withContext(Dispatchers.Default) {
+                    sessionManager.disableQuickUnlock()
+                }
+                val committed = settingsStore.update { it.copy(requireLaunchAuth = true) }
+                _uiState.update { it.copy(settings = committed) }
+                showMessage("已开启进入软件时验证")
+            }
+        }
+    }
+
+    fun requestTotpQrExport(itemId: String) {
+        requestSensitiveAction(PendingSensitiveAction.ExportTotpQr(itemId))
+    }
+
+    private fun requestSensitiveAction(action: PendingSensitiveAction) {
+        _uiState.update {
+            it.copy(
+                activeSheet = ActiveSheet.VerifyIdentity(action),
+                isSensitiveAuthBusy = false,
+                sensitiveAuthError = null
+            )
+        }
+    }
+
+    fun onSensitiveBiometricError(message: String) {
+        _uiState.update { it.copy(sensitiveAuthError = message) }
+    }
+
+    fun verifySensitiveActionWithPassword(rawPassword: String) {
+        val sheet = _uiState.value.activeSheet as? ActiveSheet.VerifyIdentity ?: return
+        if (rawPassword.isEmpty()) {
+            _uiState.update { it.copy(sensitiveAuthError = "请输入主密码") }
+            return
+        }
+        _uiState.update { it.copy(isSensitiveAuthBusy = true, sensitiveAuthError = null) }
+        viewModelScope.launch {
+            val chars = rawPassword.toCharArray()
+            val verified = withContext(Dispatchers.Default) {
+                try {
+                    sessionManager.verifyMasterPassword(chars)
+                } finally {
+                    MemoryWiper.wipe(chars)
+                }
+            }
+            _uiState.update { it.copy(isSensitiveAuthBusy = false) }
+            if (verified) {
+                val bootCount = DataStoreLocalSettingsStore.currentDeviceBootCount(appContext)
+                settingsStore.recordMasterPasswordVerified(System.currentTimeMillis(), bootCount)
+                executeVerifiedSensitiveAction(sheet.action)
+            } else {
+                _uiState.update { it.copy(sensitiveAuthError = "主密码错误，请重试") }
+            }
+        }
+    }
+
+    fun completeSensitiveActionWithBiometric(authenticatedCipher: Cipher) {
+        val sheet = _uiState.value.activeSheet as? ActiveSheet.VerifyIdentity ?: return
+        _uiState.update { it.copy(isSensitiveAuthBusy = true, sensitiveAuthError = null) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                runCatching { sessionManager.verifyBiometricCipher(authenticatedCipher) }
+            }
+            _uiState.update { it.copy(isSensitiveAuthBusy = false) }
+            result.onSuccess {
+                executeVerifiedSensitiveAction(sheet.action)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(sensitiveAuthError = err.message ?: "生物识别验证失败，请输入主密码确认")
+                }
+            }
+        }
+    }
+
+    private suspend fun executeVerifiedSensitiveAction(action: PendingSensitiveAction) {
+        when (action) {
+            PendingSensitiveAction.DisableLaunchAuth -> {
+                val enabled = withContext(Dispatchers.Default) {
+                    runCatching { sessionManager.enableQuickUnlock() }
+                }
+                enabled.onSuccess {
+                    val committed = settingsStore.update { it.copy(requireLaunchAuth = false) }
+                    _uiState.update {
+                        it.copy(
+                            settings = committed,
+                            activeSheet = null,
+                            sensitiveAuthError = null
+                        )
+                    }
+                    showMessage("已关闭进入软件时验证（自动填充与敏感导出仍需验证）")
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(sensitiveAuthError = "保存设置失败：${err.message.orEmpty()}")
+                    }
+                }
+            }
+
+            is PendingSensitiveAction.ExportTotpQr -> {
+                _uiState.update {
+                    it.copy(
+                        activeSheet = ActiveSheet.TotpQrExport(action.itemId),
+                        sensitiveAuthError = null
+                    )
+                }
+            }
+        }
+    }
+
+    fun exportTotpQrPngToUri(uri: Uri, item: VaultItem) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val otpUri = OfflineQrGenerator.buildExportOtpAuthUri(item)
+                    val pngBytes = OfflineQrGenerator.renderExportCardPngBytes(
+                        payload = otpUri,
+                        title = item.title,
+                        accountName = item.username
+                    )
+                    val out = appContext.contentResolver.openOutputStream(uri, "wt")
+                        ?: appContext.contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("无法写入所选位置")
+                    out.use { stream ->
+                        stream.write(pngBytes)
+                        stream.flush()
+                    }
+                }
+            }
+            result.onSuccess {
+                showMessage("已保存「${item.title}」验证器二维码图片，迁移后建议及时删除")
+            }.onFailure { err ->
+                showMessage("保存二维码图片失败：${err.message.orEmpty()}")
+            }
+        }
+    }
+
+    fun openAutoLockPickerIfEnabled() {
+        if (!_uiState.value.settings.requireLaunchAuth) {
+            showMessage("已关闭进入软件时验证，自动锁定暂不生效")
+            return
+        }
+        openSheet(ActiveSheet.AutoLockPicker)
     }
 
     fun togglePeriodicMasterCheck() {
@@ -667,6 +862,89 @@ class FSAuthViewModel @Inject constructor(
                 .onSuccess {
                     loadUnlockedVaultData()
                     showMessage("已永久删除「$title」")
+                }
+        }
+    }
+
+    fun batchDeleteVaultSelection(vaultItemIds: Set<String>, passkeyIds: Set<String>) {
+        if (vaultItemIds.isEmpty() && passkeyIds.isEmpty()) return
+        viewModelScope.launch {
+            runCatching {
+                if (vaultItemIds.isNotEmpty()) {
+                    repository.moveItemsToTrash(vaultItemIds.toList())
+                }
+                if (passkeyIds.isNotEmpty()) {
+                    passkeyRepository.deletePasskeys(passkeyIds.toList())
+                }
+            }.onSuccess {
+                loadUnlockedVaultData()
+                val msg = buildString {
+                    if (vaultItemIds.isNotEmpty()) append("已将 ${vaultItemIds.size} 条凭证移入回收站")
+                    if (passkeyIds.isNotEmpty()) {
+                        if (isNotEmpty()) append("，")
+                        append("已永久删除 ${passkeyIds.size} 个通行密钥")
+                    }
+                }
+                showMessage(msg)
+            }.onFailure { err ->
+                showMessage("批量删除失败：${err.message.orEmpty()}")
+            }
+        }
+    }
+
+    fun batchDeleteAuthenticatorSelection(itemIds: Set<String>) {
+        if (itemIds.isEmpty()) return
+        val currentItems = _uiState.value.vaultItems.filter { it.id in itemIds }
+        val standaloneIds = currentItems.filter { it.type == VaultItemType.TOTP }.map { it.id }
+        val loginBoundIds = currentItems.filter { it.type != VaultItemType.TOTP }.map { it.id }
+        viewModelScope.launch {
+            runCatching {
+                if (standaloneIds.isNotEmpty()) {
+                    repository.moveItemsToTrash(standaloneIds)
+                }
+                if (loginBoundIds.isNotEmpty()) {
+                    repository.removeTotpFromItems(loginBoundIds)
+                }
+            }.onSuccess {
+                loadUnlockedVaultData()
+                val msg = buildString {
+                    if (standaloneIds.isNotEmpty()) append("已将 ${standaloneIds.size} 个验证器移入回收站")
+                    if (loginBoundIds.isNotEmpty()) {
+                        if (isNotEmpty()) append("，")
+                        append("已为 ${loginBoundIds.size} 个账号移除两步验证")
+                    }
+                }
+                showMessage(msg)
+            }.onFailure { err ->
+                showMessage("批量删除失败：${err.message.orEmpty()}")
+            }
+        }
+    }
+
+    fun batchRestoreTrash(itemIds: Set<String>) {
+        if (itemIds.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { repository.restoreItemsFromTrash(itemIds.toList()) }
+                .onSuccess {
+                    loadUnlockedVaultData()
+                    showMessage("已还原 ${itemIds.size} 条凭证")
+                }
+                .onFailure { err ->
+                    showMessage("批量还原失败：${err.message.orEmpty()}")
+                }
+        }
+    }
+
+    fun batchDeleteTrashPermanently(itemIds: Set<String>) {
+        if (itemIds.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { repository.deleteItemsPermanently(itemIds.toList()) }
+                .onSuccess {
+                    loadUnlockedVaultData()
+                    showMessage("已永久删除 ${itemIds.size} 条凭证")
+                }
+                .onFailure { err ->
+                    showMessage("批量删除失败：${err.message.orEmpty()}")
                 }
         }
     }

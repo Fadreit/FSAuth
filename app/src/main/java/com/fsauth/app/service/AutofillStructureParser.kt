@@ -10,21 +10,25 @@ data class ParsedAutofillStructure(
     val webDomain: String?,
     val usernameIds: List<AutofillId>,
     val passwordIds: List<AutofillId>,
+    val otpIds: List<AutofillId> = emptyList(),
     val extractedUsername: String,
     val extractedPassword: String,
     val isPaymentOrPinScreen: Boolean = false
 ) {
     val hasFillableFields: Boolean
-        get() = !isPaymentOrPinScreen && (usernameIds.isNotEmpty() || passwordIds.isNotEmpty())
+        get() = !isPaymentOrPinScreen && (usernameIds.isNotEmpty() || passwordIds.isNotEmpty() || otpIds.isNotEmpty())
+
+    val isOtpOnlyScreen: Boolean
+        get() = !isPaymentOrPinScreen && otpIds.isNotEmpty() && usernameIds.isEmpty() && passwordIds.isEmpty()
 
     val allTargetIds: List<AutofillId>
-        get() = (usernameIds + passwordIds).distinct()
+        get() = (usernameIds + passwordIds + otpIds).distinct()
 }
 
 /**
- * Traverses Android [AssistStructure] nodes to locate username/email and password fields
- * plus the target app packageName or browser webDomain, while filtering out payment/PIN screens
- * via [AutofillPaymentGuard].
+ * Traverses Android [AssistStructure] nodes to locate username/email, password, and 2FA OTP fields
+ * (including 6-box split OTP inputs) plus the target app packageName or browser webDomain, while
+ * strictly filtering out payment/PIN screens via [AutofillPaymentGuard].
  */
 object AutofillStructureParser {
 
@@ -34,12 +38,51 @@ object AutofillStructureParser {
     // Intentionally excludes bare "pin" to avoid matching 6-digit payment/bank/lockscreen PIN inputs.
     private val PASSWORD_KEYWORDS = listOf("pass", "pwd", "secret", "密码", "口令")
 
+    // Explicit 2FA / TOTP / one-time-code keywords (excluding payment PIN / CVV / image captcha)
+    private val OTP_EXACT_KEYWORDS = listOf(
+        "one-time-code", "onetimecode", "totp", "2fa", "mfa", "two-factor", "two_factor",
+        "twofactor", "authenticator", "auth_code", "authcode", "otp_code", "otpcode", "otp",
+        "verification_code", "verify_code", "vercode", "passcode_2fa",
+        "动态码", "动态口令", "两步验证", "双重验证", "身份验证器", "验证器", "二次验证",
+        "一次性密码", "一次性验证码", "验证码"
+    )
+
+    private val OTP_EXCLUDED_KEYWORDS = listOf(
+        "cvv", "cvc", "creditcard", "debitcard", "card", "securitycode", "security_code",
+        "captcha", "imgcode", "piccode", "图形验证码", "图片验证码", "滑动验证",
+        "支付", "付款", "交易", "提现", "取款", "银行卡", "pay_pwd", "paypwd", "tradepwd", "fundpwd"
+    )
+
     private const val MAX_CONTEXT_TEXTS = 80
     private const val MAX_CONTEXT_TEXT_LEN = 80
+
+    fun isOtpHintMeta(meta: String): Boolean {
+        val lower = meta.trim().lowercase()
+        if (lower.isEmpty()) return false
+        if (OTP_EXCLUDED_KEYWORDS.any { it in lower }) return false
+        return OTP_EXACT_KEYWORDS.any { it in lower }
+    }
+
+    fun isSplitOtpContext(screenTexts: List<String>): Boolean {
+        if (screenTexts.isEmpty()) return false
+        if (screenTexts.any { txt ->
+                val lower = txt.lowercase()
+                OTP_EXCLUDED_KEYWORDS.any { it in lower }
+            }
+        ) {
+            return false
+        }
+        return screenTexts.any { txt ->
+            val lower = txt.lowercase()
+            OTP_EXACT_KEYWORDS.any { it in lower }
+        }
+    }
 
     fun parse(structure: AssistStructure, selfPackageName: String): ParsedAutofillStructure {
         val usernameIds = ArrayList<AutofillId>()
         val passwordIds = ArrayList<AutofillId>()
+        val otpIds = ArrayList<AutofillId>()
+        val splitSingleCharIds = ArrayList<AutofillId>()
         val screenTexts = ArrayList<String>(32)
         val passwordFieldHints = ArrayList<String>(8)
         val passwordAutofillHints = ArrayList<String>(8)
@@ -65,7 +108,7 @@ object AutofillStructureParser {
                     packageName = node.idPackage
                 }
 
-                // Collect visible non-password labels/titles/hints for payment/PIN context guard
+                // Collect visible non-password labels/titles/hints for payment/PIN & 2FA context
                 if (screenTexts.size < MAX_CONTEXT_TEXTS) {
                     collectScreenContext(node, screenTexts)
                 }
@@ -93,7 +136,14 @@ object AutofillStructureParser {
                             extractedUsername = currentText.trim()
                         }
                     }
-                    FieldKind.NONE -> Unit
+                    FieldKind.OTP -> {
+                        otpIds.add(autofillId)
+                    }
+                    FieldKind.NONE -> {
+                        if (isSingleCharOtpBoxCandidate(node)) {
+                            splitSingleCharIds.add(autofillId)
+                        }
+                    }
                 }
             }
         }
@@ -105,6 +155,7 @@ object AutofillStructureParser {
                 webDomain = null,
                 usernameIds = emptyList(),
                 passwordIds = emptyList(),
+                otpIds = emptyList(),
                 extractedUsername = "",
                 extractedPassword = "",
                 isPaymentOrPinScreen = false
@@ -113,8 +164,14 @@ object AutofillStructureParser {
 
         val distinctUserIds = usernameIds.distinct()
         val distinctPassIds = passwordIds.distinct()
+        val distinctSplitIds = splitSingleCharIds.distinct()
+        val resolvedOtpIds = when {
+            otpIds.isNotEmpty() -> otpIds.distinct()
+            distinctSplitIds.size in 6..8 && isSplitOtpContext(screenTexts) -> distinctSplitIds
+            else -> emptyList()
+        }
 
-        val paymentOrPin = if (distinctPassIds.isNotEmpty() || distinctUserIds.isNotEmpty()) {
+        val paymentOrPin = if (distinctPassIds.isNotEmpty() || distinctUserIds.isNotEmpty() || resolvedOtpIds.isNotEmpty()) {
             AutofillPaymentGuard.shouldIgnoreScreen(
                 AutofillScreenContext(
                     packageName = packageName,
@@ -138,6 +195,7 @@ object AutofillStructureParser {
                 webDomain = webDomain,
                 usernameIds = emptyList(),
                 passwordIds = emptyList(),
+                otpIds = emptyList(),
                 extractedUsername = "",
                 extractedPassword = "",
                 isPaymentOrPinScreen = true
@@ -149,6 +207,7 @@ object AutofillStructureParser {
             webDomain = webDomain,
             usernameIds = distinctUserIds,
             passwordIds = distinctPassIds,
+            otpIds = resolvedOtpIds,
             extractedUsername = extractedUsername,
             extractedPassword = extractedPassword,
             isPaymentOrPinScreen = false
@@ -221,15 +280,42 @@ object AutofillStructureParser {
         return htmlMax != null && htmlMax in 4..6
     }
 
-    private enum class FieldKind { USERNAME, PASSWORD, NONE }
+    private fun isSingleCharOtpBoxCandidate(node: AssistStructure.ViewNode): Boolean {
+        if (node.autofillType != View.AUTOFILL_TYPE_TEXT) return false
+        val maxLen = node.maxTextLength
+        val htmlMax = node.htmlInfo?.attributes
+            ?.firstOrNull { it.first.equals("maxlength", ignoreCase = true) }
+            ?.second?.toIntOrNull()
+        val isSingleChar = maxLen == 1 || htmlMax == 1
+        if (!isSingleChar) return false
+        val inputClass = node.inputType and InputType.TYPE_MASK_CLASS
+        val variation = node.inputType and InputType.TYPE_MASK_VARIATION
+        // Never treat password-masked 1-digit PIN boxes (classic 6-box payment password UI) as OTP boxes
+        if (inputClass == InputType.TYPE_CLASS_NUMBER && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD) {
+            return false
+        }
+        if (inputClass == InputType.TYPE_CLASS_TEXT && (
+            variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+            )
+        ) {
+            return false
+        }
+        return true
+    }
+
+    private enum class FieldKind { USERNAME, PASSWORD, OTP, NONE }
 
     private fun classifyNode(node: AssistStructure.ViewNode): FieldKind {
         if (node.autofillType != View.AUTOFILL_TYPE_TEXT) return FieldKind.NONE
 
         // 1. Explicit Android autofillHints
         val hints = node.autofillHints.orEmpty().map { it.lowercase() }
-        if (hints.any { it.contains("creditcard") || it.contains("otp") || it.contains("securitycode") }) {
+        if (hints.any { it.contains("creditcard") || it.contains("debitcard") || it.contains("securitycode") }) {
             return FieldKind.NONE
+        }
+        if (hints.any { it.contains("onetimecode") || it.contains("one-time-code") || it.contains("otp") || it.contains("2fa") || it.contains("totp") }) {
+            return FieldKind.OTP
         }
         if (hints.any { it.contains("password") }) return FieldKind.PASSWORD
         if (hints.any { it.contains("username") || it.contains("email") || it.contains("phone") }) {
@@ -243,8 +329,16 @@ object AutofillStructureParser {
                 it.first.lowercase() to it.second.lowercase()
             }
             val autocomplete = attrs["autocomplete"].orEmpty()
-            if (autocomplete.contains("cc-") || autocomplete.contains("one-time-code")) {
+            if (autocomplete.contains("cc-")) {
                 return FieldKind.NONE
+            }
+            if (autocomplete.contains("one-time-code") || autocomplete == "otp") {
+                return FieldKind.OTP
+            }
+            val htmlMeta = listOfNotNull(attrs["name"], attrs["id"], attrs["placeholder"], attrs["aria-label"])
+                .joinToString(" ")
+            if (isOtpHintMeta(htmlMeta)) {
+                return FieldKind.OTP
             }
             when (attrs["type"]) {
                 "password" -> return FieldKind.PASSWORD
@@ -275,8 +369,10 @@ object AutofillStructureParser {
         // 4. Heuristic fallback on idEntry / hint / contentDescription
         val idEntry = node.idEntry.orEmpty().lowercase()
         val hintText = node.hint.orEmpty().lowercase()
-        val combined = "$idEntry $hintText"
+        val descText = node.contentDescription?.toString().orEmpty().lowercase()
+        val combined = "$idEntry $hintText $descText".trim()
         if (combined.isNotBlank()) {
+            if (isOtpHintMeta(combined)) return FieldKind.OTP
             if (PASSWORD_KEYWORDS.any { it in combined }) return FieldKind.PASSWORD
             if (USERNAME_KEYWORDS.any { it in combined }) return FieldKind.USERNAME
         }

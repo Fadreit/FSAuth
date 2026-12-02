@@ -77,6 +77,7 @@ data class PasskeyCredential(
 
 data class SecuritySettings(
     val themeMode: AppThemeMode = AppThemeMode.LIGHT,
+    val requireLaunchAuth: Boolean = true,
     val biometricEnabled: Boolean = false,
     val periodicMasterCheck: Boolean = false,
     val autoLockOption: AutoLockOption = AutoLockOption.MINUTE_1,

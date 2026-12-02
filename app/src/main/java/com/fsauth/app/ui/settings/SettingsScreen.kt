@@ -71,6 +71,7 @@ fun SettingsScreen(
     trashCount: Int,
     onLock: () -> Unit,
     onSelectTheme: (AppThemeMode) -> Unit,
+    onToggleRequireLaunchAuth: () -> Unit,
     onToggleBiometric: () -> Unit,
     onTogglePeriodicCheck: () -> Unit,
     onOpenChangeMasterPassword: () -> Unit,
@@ -147,11 +148,25 @@ fun SettingsScreen(
                 SettingsSectionHeader("安全")
                 SettingsInsetGroup {
                     SettingsSwitchRow(
+                        icon = Icons.Rounded.Lock,
+                        iconBg = colors.tintSkyBg,
+                        iconFg = colors.tintSkyFg,
+                        title = "进入软件时验证",
+                        subtitle = if (settings.requireLaunchAuth) {
+                            "打开应用时验证主密码或生物识别"
+                        } else {
+                            "已关闭，自动填充与敏感导出仍需验证"
+                        },
+                        checked = settings.requireLaunchAuth,
+                        onCheckedChange = { onToggleRequireLaunchAuth() }
+                    )
+                    SettingsRowDivider()
+                    SettingsSwitchRow(
                         icon = Icons.Rounded.Fingerprint,
                         iconBg = colors.tintIndigoBg,
                         iconFg = colors.tintIndigoFg,
                         title = "生物识别解锁",
-                        subtitle = "使用指纹或面容解锁",
+                        subtitle = "用于解锁应用、自动填充与敏感验证",
                         checked = settings.biometricEnabled,
                         onCheckedChange = { onToggleBiometric() }
                     )
@@ -181,8 +196,13 @@ fun SettingsScreen(
                         iconBg = colors.tintSkyBg,
                         iconFg = colors.tintSkyFg,
                         title = "自动锁定",
-                        subtitle = "切至后台后自动锁定",
-                        trailingText = settings.autoLockOption.label,
+                        subtitle = if (settings.requireLaunchAuth) {
+                            "切至后台后自动锁定"
+                        } else {
+                            "已关闭进入软件时验证"
+                        },
+                        trailingText = if (settings.requireLaunchAuth) settings.autoLockOption.label else "未启用",
+                        enabled = settings.requireLaunchAuth,
                         onClick = onOpenAutoLockPicker
                     )
                 }
@@ -706,12 +726,14 @@ private fun SettingsNavRow(
     titleColor: Color? = null,
     trailingText: String? = null,
     trailingBadge: String? = null,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val colors = FSAuthTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.52f)
             .clickable(onClick = onClick)
             .padding(horizontal = 13.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

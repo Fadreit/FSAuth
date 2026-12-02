@@ -61,11 +61,23 @@ interface VaultDao {
     @Query("UPDATE vault_items SET deleted_at = :deletedAt, updated_at = :deletedAt WHERE id = :id")
     suspend fun softDelete(id: String, deletedAt: Long)
 
+    @Query("UPDATE vault_items SET deleted_at = :deletedAt, updated_at = :deletedAt WHERE id IN (:ids)")
+    suspend fun softDeleteBatch(ids: List<String>, deletedAt: Long)
+
     @Query("UPDATE vault_items SET deleted_at = NULL, updated_at = :now WHERE id = :id")
     suspend fun restoreFromTrash(id: String, now: Long)
 
+    @Query("UPDATE vault_items SET deleted_at = NULL, updated_at = :now WHERE id IN (:ids)")
+    suspend fun restoreFromTrashBatch(ids: List<String>, now: Long)
+
     @Query("DELETE FROM vault_items WHERE id = :id")
     suspend fun deletePermanently(id: String)
+
+    @Query("DELETE FROM vault_items WHERE id IN (:ids)")
+    suspend fun deletePermanentlyBatch(ids: List<String>)
+
+    @Query("UPDATE vault_items SET totp_uri_or_secret = '', updated_at = :now WHERE id IN (:ids)")
+    suspend fun clearTotpSecretBatch(ids: List<String>, now: Long)
 
     @Query("DELETE FROM vault_items WHERE deleted_at IS NOT NULL AND deleted_at <= :cutoffMillis")
     suspend fun purgeExpiredTrash(cutoffMillis: Long): Int
@@ -146,4 +158,7 @@ interface PasskeyDao {
 
     @Query("DELETE FROM passkey_credentials WHERE credential_id = :credentialId")
     suspend fun delete(credentialId: String)
+
+    @Query("DELETE FROM passkey_credentials WHERE credential_id IN (:credentialIds)")
+    suspend fun deleteBatch(credentialIds: List<String>)
 }

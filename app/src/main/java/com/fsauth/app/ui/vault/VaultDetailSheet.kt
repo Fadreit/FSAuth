@@ -56,6 +56,7 @@ fun VaultDetailSheet(
     onEdit: () -> Unit,
     onToggleStar: () -> Unit,
     onCopy: (label: String, value: String, isTotp: Boolean, totpSecret: String?) -> Unit,
+    onExportTotpQr: () -> Unit,
     onDelete: () -> Unit
 ) {
     val colors = FSAuthTheme.colors
@@ -192,8 +193,9 @@ fun VaultDetailSheet(
             // Bound TOTP Code
             if (item.hasTotp) {
                 DetailFieldSection(
-                    label = "两步验证码",
-                    trailingLabel = "${totpRemainingSeconds} 秒后刷新"
+                    label = "两步验证码 · ${totpRemainingSeconds} 秒后刷新",
+                    trailingActionText = "导出二维码",
+                    onTrailingAction = onExportTotpQr
                 ) {
                     Row(
                         modifier = Modifier

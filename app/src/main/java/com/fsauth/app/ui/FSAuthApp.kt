@@ -45,8 +45,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fsauth.app.domain.model.VaultItemType
 import com.fsauth.app.ui.authenticator.AuthenticatorScreen
 import com.fsauth.app.ui.authenticator.QrScanSheet
+import com.fsauth.app.ui.authenticator.TotpQrExportSheet
 import com.fsauth.app.ui.components.FSAuthSnackbarHost
 import com.fsauth.app.ui.components.LocalFSAuthSnackbarHostState
+import com.fsauth.app.ui.components.VerifyIdentitySheet
 import com.fsauth.app.ui.lock.LockScreen
 import com.fsauth.app.ui.onboarding.OnboardingScreen
 import com.fsauth.app.ui.settings.AboutFSAuthSheet
@@ -75,7 +77,8 @@ fun FSAuthApp(
     viewModel: FSAuthViewModel,
     onFlagSecureChanged: (Boolean) -> Unit,
     onRequestBiometricUnlock: () -> Unit,
-    onRequestBiometricEnroll: () -> Unit
+    onRequestBiometricEnroll: () -> Unit,
+    onRequestBiometricVerify: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -180,7 +183,8 @@ fun FSAuthApp(
                             onCreateLogin = { viewModel.openSheet(ActiveSheet.Create(VaultItemType.LOGIN)) },
                             onScanQr = { viewModel.openSheet(ActiveSheet.QrScan) },
                             onCreatePasskey = { viewModel.openSheet(ActiveSheet.CreatePasskey) },
-                            onCreateNote = { viewModel.openSheet(ActiveSheet.Create(VaultItemType.NOTE)) }
+                            onCreateNote = { viewModel.openSheet(ActiveSheet.Create(VaultItemType.NOTE)) },
+                            onBatchDelete = viewModel::batchDeleteVaultSelection
                         )
 
                         MainTab.AUTHENTICATOR -> AuthenticatorScreen(
@@ -199,7 +203,9 @@ fun FSAuthApp(
                             onCopyCode = { label, code, secret ->
                                 viewModel.copySensitive(label, code, isTotp = true, totpSecret = secret)
                             },
-                            onOpenDetail = { item -> viewModel.openSheet(ActiveSheet.Detail(item.id)) }
+                            onOpenDetail = { item -> viewModel.openSheet(ActiveSheet.Detail(item.id)) },
+                            onExportTotpQr = { item -> viewModel.requestTotpQrExport(item.id) },
+                            onBatchDelete = viewModel::batchDeleteAuthenticatorSelection
                         )
 
                         MainTab.SETTINGS -> SettingsScreen(
@@ -210,6 +216,7 @@ fun FSAuthApp(
                             trashCount = state.trashItems.size,
                             onLock = viewModel::lockVault,
                             onSelectTheme = viewModel::setThemeMode,
+                            onToggleRequireLaunchAuth = viewModel::toggleRequireLaunchAuth,
                             onToggleBiometric = {
                                 if (state.settings.biometricEnabled) {
                                     viewModel.disableBiometric()
@@ -221,7 +228,7 @@ fun FSAuthApp(
                             onOpenChangeMasterPassword = {
                                 viewModel.openSheet(ActiveSheet.ChangeMasterPassword)
                             },
-                            onOpenAutoLockPicker = { viewModel.openSheet(ActiveSheet.AutoLockPicker) },
+                            onOpenAutoLockPicker = viewModel::openAutoLockPickerIfEnabled,
                             onToggleFlagSecure = viewModel::toggleFlagSecure,
                             onOpenClipboardPicker = { viewModel.openSheet(ActiveSheet.ClipboardPicker) },
                             onOpenExport = { viewModel.openSheet(ActiveSheet.ImportExport(initialTab = 0)) },
@@ -251,6 +258,7 @@ fun FSAuthApp(
                         onEdit = { viewModel.openSheet(ActiveSheet.Edit(item.id)) },
                         onToggleStar = { viewModel.toggleStar(item.id) },
                         onCopy = viewModel::copySensitive,
+                        onExportTotpQr = { viewModel.requestTotpQrExport(item.id) },
                         onDelete = { viewModel.moveToTrash(item.id) }
                     )
                 }
@@ -355,6 +363,8 @@ fun FSAuthApp(
                 trashItems = state.trashItems,
                 onRestore = viewModel::restoreFromTrash,
                 onDeletePermanently = viewModel::deletePermanently,
+                onBatchRestore = viewModel::batchRestoreTrash,
+                onBatchDeletePermanently = viewModel::batchDeleteTrashPermanently,
                 onDismiss = viewModel::closeSheet
             )
 
@@ -367,6 +377,40 @@ fun FSAuthApp(
                 onManualInput = { viewModel.openSheet(ActiveSheet.Create(VaultItemType.TOTP)) },
                 onDismiss = viewModel::closeSheet
             )
+
+            is ActiveSheet.TotpQrExport -> {
+                val item = state.vaultItems.find { it.id == sheet.itemId }
+                if (item != null && item.hasTotp) {
+                    TotpQrExportSheet(
+                        item = item,
+                        onBeforeOpenSystemPicker = viewModel::prepareForExternalPicker,
+                        onCopyOtpUri = { uri ->
+                            viewModel.copySensitive("${item.title} 验证器链接", uri, isTotp = false)
+                        },
+                        onSavePngToUri = viewModel::exportTotpQrPngToUri,
+                        onDismiss = viewModel::closeSheet
+                    )
+                }
+            }
+
+            is ActiveSheet.VerifyIdentity -> {
+                val (verifyTitle, verifyDesc) = when (sheet.action) {
+                    PendingSensitiveAction.DisableLaunchAuth ->
+                        "关闭进入软件时验证" to "验证身份后，再次打开应用将直接进入主界面；自动填充、修改主密码与导出操作仍会要求验证。"
+                    is PendingSensitiveAction.ExportTotpQr ->
+                        "验证身份以导出二维码" to "两步验证二维码包含明文密钥，请先验证身份后再展示。"
+                }
+                VerifyIdentitySheet(
+                    title = verifyTitle,
+                    description = verifyDesc,
+                    biometricAvailable = state.settings.biometricEnabled && state.biometricHardwareEnrolled,
+                    isBusy = state.isSensitiveAuthBusy,
+                    errorMessage = state.sensitiveAuthError,
+                    onVerifyMasterPassword = viewModel::verifySensitiveActionWithPassword,
+                    onRequestBiometric = onRequestBiometricVerify,
+                    onDismiss = viewModel::closeSheet
+                )
+            }
 
             ActiveSheet.AutoLockPicker -> AutoLockPickerSheet(
                 selected = state.settings.autoLockOption,

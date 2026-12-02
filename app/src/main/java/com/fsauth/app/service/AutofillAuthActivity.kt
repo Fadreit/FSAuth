@@ -43,11 +43,14 @@ import javax.inject.Inject
 
 /**
  * Unified overlay Activity backing four Autofill flows:
- * 1. `MODE_FILL_WITH_TOTP`: Vault unlocked; copies bound 2FA code (<=3s next-cycle aware) and fills immediately.
- * 2. `MODE_UNLOCK_AND_FILL`: Vault locked; unlocks via biometric/master password, fills single match or opens Picker.
- * 3. `MODE_PICK_AND_FILL`: Vault unlocked; opens ranked Picker with automatic first-use binding confirmation.
- * 4. `MODE_SAVE_CONFIRM`: Triggered via SaveCallback.onSuccess(IntentSender); unlocks if needed and displays
- *    our Material 3 Save/Update Confirmation bottom sheet.
+ * 1. `MODE_FILL_ITEM`: Verifies identity (biometric/master password) unless inside the 60s same-target
+ *    2FA OTP grace window, then fills username/password and/or 2FA OTP (single or 6-box split).
+ * 2. `MODE_UNLOCK_AND_FILL`: Verifies identity, fills single match directly, or opens multi-candidate
+ *    + full-vault search Picker when 0 or 2+ candidates match.
+ * 3. `MODE_PICK_AND_FILL`: Verifies identity (unless graced OTP) and opens ranked Picker with search
+ *    and automatic first-use binding confirmation.
+ * 4. `MODE_SAVE_CONFIRM`: Triggered via SaveCallback.onSuccess(IntentSender); unlocks if needed and
+ *    displays our Material 3 Save/Update Confirmation bottom sheet.
  */
 @AndroidEntryPoint
 class AutofillAuthActivity : FragmentActivity() {
@@ -80,19 +83,13 @@ class AutofillAuthActivity : FragmentActivity() {
         val mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_UNLOCK_AND_FILL
         val usernameIds = getParcelableIdList(EXTRA_USERNAME_IDS)
         val passwordIds = getParcelableIdList(EXTRA_PASSWORD_IDS)
+        val otpIds = getParcelableIdList(EXTRA_OTP_IDS)
         val targetPackage = intent.getStringExtra(EXTRA_TARGET_PACKAGE)
         val targetDomain = intent.getStringExtra(EXTRA_TARGET_DOMAIN)
-
-        if (mode == MODE_FILL_WITH_TOTP) {
-            val itemId = intent.getStringExtra(EXTRA_ITEM_ID)
-            if (itemId.isNullOrBlank() || !sessionManager.isUnlocked) {
-                setResult(Activity.RESULT_CANCELED)
-                finish()
-                return
-            }
-            handleImmediateFillWithTotp(itemId, usernameIds, passwordIds)
-            return
-        }
+        val selectedItemId = intent.getStringExtra(EXTRA_ITEM_ID)
+        val requireAuth = intent.getBooleanExtra(EXTRA_REQUIRE_AUTH, true)
+        val isOtpOnly = otpIds.isNotEmpty() && usernameIds.isEmpty() && passwordIds.isEmpty()
+        val targetKey = AutofillBindingHelper.canonicalTargetKey(targetPackage, targetDomain)
 
         val resolvedAppLabel = FSAuthAutofillService.resolveAppLabel(this, targetPackage)
         val targetDescriptor = AutofillBindingHelper.describeTarget(
@@ -100,6 +97,23 @@ class AutofillAuthActivity : FragmentActivity() {
             webDomain = targetDomain,
             resolvedAppLabel = resolvedAppLabel
         )
+
+        // Fast path: within 60s same-target 2FA OTP grace window after a verified login fill
+        if (mode == MODE_FILL_ITEM && !requireAuth && sessionManager.isUnlocked && !selectedItemId.isNullOrBlank()) {
+            handleImmediateItemFill(
+                itemId = selectedItemId,
+                targetPackage = targetPackage,
+                targetDomain = targetDomain,
+                targetDescriptor = targetDescriptor,
+                targetKey = targetKey,
+                usernameIds = usernameIds,
+                passwordIds = passwordIds,
+                otpIds = otpIds,
+                recordGrace = false
+            )
+            return
+        }
+
         val saveUsername = intent.getStringExtra(EXTRA_SAVE_USERNAME).orEmpty()
         val savePassword = intent.getStringExtra(EXTRA_SAVE_PASSWORD).orEmpty()
 
@@ -117,8 +131,13 @@ class AutofillAuthActivity : FragmentActivity() {
                 sessionManager.hasBiometricEnrolled() &&
                 !forceMasterCheck
 
+            val needsAuth = when (mode) {
+                MODE_SAVE_CONFIRM -> !sessionManager.isUnlocked
+                else -> !sessionManager.isUnlocked || requireAuth
+            }
+
             val initialStage = when {
-                !sessionManager.isUnlocked -> OverlayStage.LOCK
+                needsAuth -> OverlayStage.LOCK
                 mode == MODE_SAVE_CONFIRM -> OverlayStage.SAVE_CONFIRM
                 else -> OverlayStage.PICKER
             }
@@ -127,7 +146,7 @@ class AutofillAuthActivity : FragmentActivity() {
             var initialExistingSaveMatch: VaultItem? = null
 
             if (initialStage == OverlayStage.PICKER) {
-                initialPickerItems = loadRankedLoginItems(targetPackage, targetDomain, resolvedAppLabel)
+                initialPickerItems = loadRankedPickerItems(isOtpOnly, targetPackage, targetDomain, resolvedAppLabel)
             } else if (initialStage == OverlayStage.SAVE_CONFIRM) {
                 val lookup = resolveExistingSaveMatch(targetPackage, targetDomain, saveUsername, savePassword)
                 if (lookup.isExactDuplicate) {
@@ -156,7 +175,7 @@ class AutofillAuthActivity : FragmentActivity() {
                 }
                 var isBusy by remember { mutableStateOf(false) }
 
-                fun onUnlockedTransition() {
+                fun onAuthenticatedTransition() {
                     lifecycleScope.launch {
                         repository.refreshSearchIndex()
                         if (mode == MODE_SAVE_CONFIRM) {
@@ -176,8 +195,31 @@ class AutofillAuthActivity : FragmentActivity() {
                             return@launch
                         }
 
+                        if (mode == MODE_FILL_ITEM && !selectedItemId.isNullOrBlank()) {
+                            val targetItem = repository.getItemById(selectedItemId)
+                            if (targetItem != null) {
+                                completeFillForItem(
+                                    item = targetItem,
+                                    bindToTarget = false,
+                                    targetPackage = targetPackage,
+                                    targetDomain = targetDomain,
+                                    targetDescriptor = targetDescriptor,
+                                    targetKey = targetKey,
+                                    usernameIds = usernameIds,
+                                    passwordIds = passwordIds,
+                                    otpIds = otpIds,
+                                    recordGrace = true
+                                )
+                                return@launch
+                            }
+                        }
+
                         // MODE_UNLOCK_AND_FILL or MODE_PICK_AND_FILL
-                        val candidates = repository.findAutofillCandidates(targetPackage, targetDomain)
+                        val candidates = if (isOtpOnly) {
+                            repository.findAutofillOtpCandidates(targetPackage, targetDomain)
+                        } else {
+                            repository.findAutofillCandidates(targetPackage, targetDomain)
+                        }
                         if (mode == MODE_UNLOCK_AND_FILL && candidates.size == 1) {
                             completeFillForItem(
                                 item = candidates.first(),
@@ -185,11 +227,14 @@ class AutofillAuthActivity : FragmentActivity() {
                                 targetPackage = targetPackage,
                                 targetDomain = targetDomain,
                                 targetDescriptor = targetDescriptor,
+                                targetKey = targetKey,
                                 usernameIds = usernameIds,
-                                passwordIds = passwordIds
+                                passwordIds = passwordIds,
+                                otpIds = otpIds,
+                                recordGrace = true
                             )
                         } else {
-                            pickerItems = loadRankedLoginItems(targetPackage, targetDomain, resolvedAppLabel)
+                            pickerItems = loadRankedPickerItems(isOtpOnly, targetPackage, targetDomain, resolvedAppLabel)
                             stage = OverlayStage.PICKER
                         }
                     }
@@ -209,7 +254,13 @@ class AutofillAuthActivity : FragmentActivity() {
                                     val chars = rawPassword.toCharArray()
                                     val result = withContext(Dispatchers.Default) {
                                         runCatching {
-                                            sessionManager.unlockWithMasterPassword(chars)
+                                            if (sessionManager.isUnlocked) {
+                                                if (!sessionManager.verifyMasterPassword(chars)) {
+                                                    throw InvalidMasterPasswordException("主密码错误")
+                                                }
+                                            } else {
+                                                sessionManager.unlockWithMasterPassword(chars)
+                                            }
                                         }.also {
                                             MemoryWiper.wipe(chars)
                                         }
@@ -220,19 +271,19 @@ class AutofillAuthActivity : FragmentActivity() {
                                             System.currentTimeMillis(),
                                             bootCount
                                         )
-                                        onUnlockedTransition()
+                                        onAuthenticatedTransition()
                                     }.onFailure { err ->
                                         errorMessage = if (err is InvalidMasterPasswordException) {
                                             "主密码错误，请重试"
                                         } else {
-                                            "解锁失败：${err.message.orEmpty()}"
+                                            "验证失败：${err.message.orEmpty()}"
                                         }
                                     }
                                 }
                             },
                             onUnlockWithBiometric = {
                                 triggerBiometricUnlock(
-                                    onSuccess = { onUnlockedTransition() },
+                                    onSuccess = { onAuthenticatedTransition() },
                                     onError = { msg -> errorMessage = msg }
                                 )
                             }
@@ -240,6 +291,7 @@ class AutofillAuthActivity : FragmentActivity() {
 
                         OverlayStage.PICKER -> AutofillPickerSheet(
                             items = pickerItems,
+                            isOtpMode = isOtpOnly,
                             targetPackage = targetPackage,
                             targetDomain = targetDomain,
                             targetDescriptor = targetDescriptor,
@@ -252,8 +304,11 @@ class AutofillAuthActivity : FragmentActivity() {
                                         targetPackage = targetPackage,
                                         targetDomain = targetDomain,
                                         targetDescriptor = targetDescriptor,
+                                        targetKey = targetKey,
                                         usernameIds = usernameIds,
-                                        passwordIds = passwordIds
+                                        passwordIds = passwordIds,
+                                        otpIds = otpIds,
+                                        recordGrace = requireAuth || !isOtpOnly
                                     )
                                 }
                             },
@@ -360,15 +415,20 @@ class AutofillAuthActivity : FragmentActivity() {
         return ExistingSaveLookup(matched, exactDup)
     }
 
-    private suspend fun loadRankedLoginItems(
+    private suspend fun loadRankedPickerItems(
+        isOtpOnly: Boolean,
         targetPackage: String?,
         targetDomain: String?,
         resolvedAppLabel: String?
     ): List<VaultItem> {
         repository.refreshSearchIndex()
-        val logins = repository.getActiveItems().filter { it.type == VaultItemType.LOGIN }
+        val candidates = if (isOtpOnly) {
+            repository.getActiveItems().filter { it.hasTotp }
+        } else {
+            repository.getActiveItems().filter { it.type == VaultItemType.LOGIN }
+        }
         return AutofillBindingHelper.rankForPicker(
-            items = logins,
+            items = candidates,
             packageName = targetPackage,
             webDomain = targetDomain,
             resolvedAppLabel = resolvedAppLabel
@@ -381,8 +441,11 @@ class AutofillAuthActivity : FragmentActivity() {
         targetPackage: String?,
         targetDomain: String?,
         targetDescriptor: AutofillBindingHelper.TargetDescriptor?,
+        targetKey: String?,
         usernameIds: List<AutofillId>,
-        passwordIds: List<AutofillId>
+        passwordIds: List<AutofillId>,
+        otpIds: List<AutofillId>,
+        recordGrace: Boolean
     ) {
         val finalItem = if (bindToTarget) {
             runCatching {
@@ -393,6 +456,9 @@ class AutofillAuthActivity : FragmentActivity() {
         }
 
         repository.touchLastUsed(finalItem.id)
+        if (recordGrace) {
+            sessionManager.recordAutofillVerified(targetKey, finalItem.id)
+        }
 
         var toastMessage: String? = if (bindToTarget && targetDescriptor != null) {
             "已将「${finalItem.title}」绑定至 ${targetDescriptor.displayLabel}"
@@ -400,21 +466,34 @@ class AutofillAuthActivity : FragmentActivity() {
             null
         }
 
+        var otpRawDigits: String? = null
         if (finalItem.hasTotp) {
-            val settings = settingsStore.load()
-            runCatching {
-                val totpResult = TotpEngine.generateCodeForClipboard(finalItem.totpSecret)
-                clipboardManager.copySensitive(
-                    label = "${finalItem.title} 验证码",
-                    value = totpResult.rawDigits,
-                    clearOption = settings.clipboardClearOption
-                )
-                val totpTip = if (totpResult.usedNextCycle) {
-                    "已复制下一组 2FA 验证码"
+            val totpResult = runCatching {
+                TotpEngine.generateCodeForClipboard(finalItem.totpSecret)
+            }.getOrNull()
+            if (totpResult != null) {
+                if (otpIds.isNotEmpty()) {
+                    otpRawDigits = totpResult.rawDigits
+                    val otpTip = if (totpResult.usedNextCycle) {
+                        "已填入下一组 2FA 验证码"
+                    } else {
+                        "已填入 ${finalItem.title} 动态验证码"
+                    }
+                    toastMessage = if (toastMessage != null) "$toastMessage · $otpTip" else otpTip
                 } else {
-                    "已复制 ${finalItem.title} 2FA 验证码"
+                    val settings = settingsStore.load()
+                    clipboardManager.copySensitive(
+                        label = "${finalItem.title} 验证码",
+                        value = totpResult.rawDigits,
+                        clearOption = settings.clipboardClearOption
+                    )
+                    val totpTip = if (totpResult.usedNextCycle) {
+                        "已复制下一组 2FA 验证码"
+                    } else {
+                        "已复制 ${finalItem.title} 2FA 验证码"
+                    }
+                    toastMessage = if (toastMessage != null) "$toastMessage · $totpTip" else totpTip
                 }
-                toastMessage = if (toastMessage != null) "$toastMessage · $totpTip" else totpTip
             }
         }
 
@@ -422,7 +501,7 @@ class AutofillAuthActivity : FragmentActivity() {
             Toast.makeText(this, toastMessage, Toast.LENGTH_SHORT).show()
         }
 
-        val dataset = buildFilledDataset(finalItem, usernameIds, passwordIds)
+        val dataset = buildFilledDataset(finalItem, usernameIds, passwordIds, otpIds, otpRawDigits)
         val reply = Intent().apply {
             putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, dataset)
         }
@@ -430,10 +509,16 @@ class AutofillAuthActivity : FragmentActivity() {
         finish()
     }
 
-    private fun handleImmediateFillWithTotp(
+    private fun handleImmediateItemFill(
         itemId: String,
+        targetPackage: String?,
+        targetDomain: String?,
+        targetDescriptor: AutofillBindingHelper.TargetDescriptor?,
+        targetKey: String?,
         usernameIds: List<AutofillId>,
-        passwordIds: List<AutofillId>
+        passwordIds: List<AutofillId>,
+        otpIds: List<AutofillId>,
+        recordGrace: Boolean
     ) {
         lifecycleScope.launch {
             val item = repository.getItemById(itemId)
@@ -445,11 +530,14 @@ class AutofillAuthActivity : FragmentActivity() {
             completeFillForItem(
                 item = item,
                 bindToTarget = false,
-                targetPackage = null,
-                targetDomain = null,
-                targetDescriptor = null,
+                targetPackage = targetPackage,
+                targetDomain = targetDomain,
+                targetDescriptor = targetDescriptor,
+                targetKey = targetKey,
                 usernameIds = usernameIds,
-                passwordIds = passwordIds
+                passwordIds = passwordIds,
+                otpIds = otpIds,
+                recordGrace = recordGrace
             )
         }
     }
@@ -457,7 +545,9 @@ class AutofillAuthActivity : FragmentActivity() {
     private fun buildFilledDataset(
         item: VaultItem,
         usernameIds: List<AutofillId>,
-        passwordIds: List<AutofillId>
+        passwordIds: List<AutofillId>,
+        otpIds: List<AutofillId>,
+        otpRawDigits: String?
     ): Dataset {
         val presentation = FSAuthAutofillService.buildDropdownPresentation(
             context = this,
@@ -473,6 +563,18 @@ class AutofillAuthActivity : FragmentActivity() {
         passwordIds.forEach { id ->
             if (item.password.isNotBlank()) {
                 builder.setValue(id, AutofillValue.forText(item.password))
+            }
+        }
+        if (otpIds.isNotEmpty() && !otpRawDigits.isNullOrBlank()) {
+            if (otpIds.size == otpRawDigits.length) {
+                // Split multi-box OTP layout (e.g. 6 separate single-digit boxes)
+                otpIds.forEachIndexed { idx, id ->
+                    builder.setValue(id, AutofillValue.forText(otpRawDigits[idx].toString()))
+                }
+            } else {
+                otpIds.forEach { id ->
+                    builder.setValue(id, AutofillValue.forText(otpRawDigits))
+                }
             }
         }
         return builder.build()
@@ -504,11 +606,15 @@ class AutofillAuthActivity : FragmentActivity() {
                         return
                     }
                     runCatching {
-                        sessionManager.unlockWithBiometric(authCipher)
+                        if (sessionManager.isUnlocked) {
+                            sessionManager.verifyBiometricCipher(authCipher)
+                        } else {
+                            sessionManager.unlockWithBiometric(authCipher)
+                        }
                     }.onSuccess {
                         onSuccess()
                     }.onFailure { err ->
-                        onError(err.message ?: "生物识别解锁失败，请使用主密码")
+                        onError(err.message ?: "生物识别验证失败，请使用主密码")
                     }
                 }
 
@@ -545,11 +651,13 @@ class AutofillAuthActivity : FragmentActivity() {
         private const val EXTRA_TARGET_DOMAIN = "target_domain"
         private const val EXTRA_USERNAME_IDS = "username_ids"
         private const val EXTRA_PASSWORD_IDS = "password_ids"
+        private const val EXTRA_OTP_IDS = "otp_ids"
+        private const val EXTRA_REQUIRE_AUTH = "require_auth"
         private const val EXTRA_SAVE_USERNAME = "save_username"
         private const val EXTRA_SAVE_PASSWORD = "save_password"
 
         private const val MODE_UNLOCK_AND_FILL = "unlock_and_fill"
-        private const val MODE_FILL_WITH_TOTP = "fill_with_totp"
+        private const val MODE_FILL_ITEM = "fill_item"
         private const val MODE_PICK_AND_FILL = "pick_and_fill"
         private const val MODE_SAVE_CONFIRM = "save_confirm"
 
@@ -558,13 +666,16 @@ class AutofillAuthActivity : FragmentActivity() {
             packageName: String?,
             webDomain: String?,
             usernameIds: List<AutofillId>,
-            passwordIds: List<AutofillId>
+            passwordIds: List<AutofillId>,
+            otpIds: List<AutofillId> = emptyList()
         ): Intent = Intent(context, AutofillAuthActivity::class.java).apply {
             putExtra(EXTRA_MODE, MODE_UNLOCK_AND_FILL)
             putExtra(EXTRA_TARGET_PACKAGE, packageName)
             putExtra(EXTRA_TARGET_DOMAIN, webDomain)
+            putExtra(EXTRA_REQUIRE_AUTH, true)
             putParcelableArrayListExtra(EXTRA_USERNAME_IDS, ArrayList(usernameIds))
             putParcelableArrayListExtra(EXTRA_PASSWORD_IDS, ArrayList(passwordIds))
+            putParcelableArrayListExtra(EXTRA_OTP_IDS, ArrayList(otpIds))
         }
 
         fun createPickIntent(
@@ -572,25 +683,37 @@ class AutofillAuthActivity : FragmentActivity() {
             packageName: String?,
             webDomain: String?,
             usernameIds: List<AutofillId>,
-            passwordIds: List<AutofillId>
+            passwordIds: List<AutofillId>,
+            otpIds: List<AutofillId> = emptyList(),
+            requireAuth: Boolean = true
         ): Intent = Intent(context, AutofillAuthActivity::class.java).apply {
             putExtra(EXTRA_MODE, MODE_PICK_AND_FILL)
             putExtra(EXTRA_TARGET_PACKAGE, packageName)
             putExtra(EXTRA_TARGET_DOMAIN, webDomain)
+            putExtra(EXTRA_REQUIRE_AUTH, requireAuth)
             putParcelableArrayListExtra(EXTRA_USERNAME_IDS, ArrayList(usernameIds))
             putParcelableArrayListExtra(EXTRA_PASSWORD_IDS, ArrayList(passwordIds))
+            putParcelableArrayListExtra(EXTRA_OTP_IDS, ArrayList(otpIds))
         }
 
-        fun createFillWithTotpIntent(
+        fun createFillItemIntent(
             context: Context,
             itemId: String,
+            packageName: String?,
+            webDomain: String?,
             usernameIds: List<AutofillId>,
-            passwordIds: List<AutofillId>
+            passwordIds: List<AutofillId>,
+            otpIds: List<AutofillId> = emptyList(),
+            requireAuth: Boolean = true
         ): Intent = Intent(context, AutofillAuthActivity::class.java).apply {
-            putExtra(EXTRA_MODE, MODE_FILL_WITH_TOTP)
+            putExtra(EXTRA_MODE, MODE_FILL_ITEM)
             putExtra(EXTRA_ITEM_ID, itemId)
+            putExtra(EXTRA_TARGET_PACKAGE, packageName)
+            putExtra(EXTRA_TARGET_DOMAIN, webDomain)
+            putExtra(EXTRA_REQUIRE_AUTH, requireAuth)
             putParcelableArrayListExtra(EXTRA_USERNAME_IDS, ArrayList(usernameIds))
             putParcelableArrayListExtra(EXTRA_PASSWORD_IDS, ArrayList(passwordIds))
+            putParcelableArrayListExtra(EXTRA_OTP_IDS, ArrayList(otpIds))
         }
 
         fun createSaveConfirmIntent(

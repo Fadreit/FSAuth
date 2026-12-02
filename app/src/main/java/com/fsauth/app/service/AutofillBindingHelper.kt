@@ -15,6 +15,23 @@ object AutofillBindingHelper {
         val displayLabel: String
     )
 
+    /**
+     * Canonical normalized target key used to match a login fill with an immediate follow-up
+     * 2FA OTP field on the same website (registrable eTLD+1 domain) or Android app (packageName).
+     */
+    fun canonicalTargetKey(packageName: String?, webDomain: String?): String? {
+        val cleanDomain = webDomain?.trim().orEmpty()
+        if (cleanDomain.isNotEmpty()) {
+            val reg = DomainMatcher.extractRegistrableDomain(cleanDomain).ifBlank { cleanDomain.lowercase() }
+            return "web:$reg"
+        }
+        val cleanPkg = packageName?.trim()?.lowercase().orEmpty()
+        if (cleanPkg.isNotEmpty()) {
+            return "app:$cleanPkg"
+        }
+        return null
+    }
+
     fun describeTarget(
         packageName: String?,
         webDomain: String?,

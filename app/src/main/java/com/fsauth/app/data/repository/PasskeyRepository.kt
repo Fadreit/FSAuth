@@ -51,6 +51,7 @@ interface PasskeyRepository {
     ): String
 
     suspend fun deletePasskey(credentialId: String)
+    suspend fun deletePasskeys(credentialIds: List<String>)
     suspend fun exportForEncryptedBackup(): List<PasskeyBackupRecord>
     suspend fun importFromEncryptedBackup(records: List<PasskeyBackupRecord>): Int
 }
@@ -194,6 +195,14 @@ class SqlCipherPasskeyRepository(
     override suspend fun deletePasskey(credentialId: String) = withContext(Dispatchers.IO) {
         val db = sessionManager.requireDatabase()
         db.passkeyDao().delete(credentialId)
+    }
+
+    override suspend fun deletePasskeys(credentialIds: List<String>) = withContext(Dispatchers.IO) {
+        if (credentialIds.isEmpty()) return@withContext
+        val db = sessionManager.requireDatabase()
+        credentialIds.chunked(200).forEach { chunk ->
+            db.passkeyDao().deleteBatch(chunk)
+        }
     }
 
     override suspend fun exportForEncryptedBackup(): List<PasskeyBackupRecord> = withContext(Dispatchers.IO) {

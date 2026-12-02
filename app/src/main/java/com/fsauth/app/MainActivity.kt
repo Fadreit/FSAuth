@@ -32,7 +32,8 @@ class MainActivity : FragmentActivity() {
                 viewModel = viewModel,
                 onFlagSecureChanged = { enabled -> setFlagSecure(enabled) },
                 onRequestBiometricUnlock = { triggerBiometricUnlock() },
-                onRequestBiometricEnroll = { triggerBiometricEnroll() }
+                onRequestBiometricEnroll = { triggerBiometricEnroll() },
+                onRequestBiometricVerify = { triggerBiometricVerify() }
             )
         }
     }
@@ -166,5 +167,63 @@ class MainActivity : FragmentActivity() {
             .build()
 
         prompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
+    }
+
+    private fun triggerBiometricVerify() {
+        if (isBiometricPromptShowing) return
+        if (!canUseStrongBiometrics()) {
+            viewModel.onSensitiveBiometricError("当前设备未开启生物识别，请输入主密码确认")
+            return
+        }
+        val cipher = try {
+            viewModel.prepareBiometricUnlockCipher()
+        } catch (e: BiometricKeyInvalidatedException) {
+            viewModel.onBiometricKeyInvalidated(e.message ?: "生物识别密钥已失效，请输入主密码确认")
+            viewModel.onSensitiveBiometricError("生物识别密钥已失效，请输入主密码确认")
+            return
+        } catch (t: Throwable) {
+            viewModel.onSensitiveBiometricError("无法启动生物识别，请输入主密码确认")
+            return
+        }
+
+        isBiometricPromptShowing = true
+        val prompt = BiometricPrompt(
+            this,
+            ContextCompat.getMainExecutor(this),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    isBiometricPromptShowing = false
+                    val authCipher = result.cryptoObject?.cipher
+                    if (authCipher != null) {
+                        viewModel.completeSensitiveActionWithBiometric(authCipher)
+                    } else {
+                        viewModel.onSensitiveBiometricError("生物识别验证失败，请输入主密码确认")
+                    }
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    isBiometricPromptShowing = false
+                    if (errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON &&
+                        errorCode != BiometricPrompt.ERROR_USER_CANCELED
+                    ) {
+                        viewModel.onSensitiveBiometricError(errString.toString())
+                    }
+                }
+            }
+        )
+
+        val promptInfo = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("验证身份")
+            .setSubtitle("请验证指纹或面容以继续操作")
+            .setNegativeButtonText("使用主密码")
+            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+            .build()
+
+        runCatching {
+            prompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
+        }.onFailure {
+            isBiometricPromptShowing = false
+            viewModel.onSensitiveBiometricError("无法启动生物识别，请输入主密码确认")
+        }
     }
 }

@@ -1,6 +1,7 @@
 package com.fsauth.app.crypto
 
 import android.content.Context
+import android.os.SystemClock
 import com.fsauth.app.data.local.FSAuthDatabase
 import com.fsauth.app.data.local.OpenedEncryptedDatabase
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +40,15 @@ class VaultSessionManager(
         get() = activeOpenedDb?.database
 
     private val lockListeners = CopyOnWriteArrayList<() -> Unit>()
+
+    @Volatile
+    private var lastAutofillVerifiedTargetKey: String? = null
+
+    @Volatile
+    private var lastAutofillVerifiedElapsedMs: Long = 0L
+
+    @Volatile
+    private var lastAutofillFilledItemId: String? = null
 
     private val _sessionState = MutableStateFlow(
         if (keyManager.isInitialized()) VaultSessionState.LOCKED else VaultSessionState.UNINITIALIZED
@@ -115,6 +125,21 @@ class VaultSessionManager(
     }
 
     /**
+     * Cryptographically verifies user identity via hardware Keystore biometric decrypt without
+     * reopening the already-unlocked SQLCipher database (used for Autofill & sensitive exports).
+     */
+    fun verifyBiometricCipher(authenticatedCipher: Cipher) {
+        val wrapped = keyManager.readBiometricWrappedDek()
+            ?: throw BiometricKeyInvalidatedException("尚未开启生物识别解锁")
+        val dek = try {
+            biometricKeystore.unwrapDek(authenticatedCipher, wrapped)
+        } catch (t: Throwable) {
+            throw BiometricKeyInvalidatedException("生物识别验证失败，请使用主密码验证", t)
+        }
+        MemoryWiper.wipe(dek)
+    }
+
+    /**
      * Prepares a hardware Keystore encrypt [Cipher] for enabling biometric unlock.
      */
     fun prepareBiometricEnrollCipher(): Cipher {
@@ -141,6 +166,81 @@ class VaultSessionManager(
     }
 
     fun hasBiometricEnrolled(): Boolean = keyManager.hasBiometricWrappedDek()
+
+    /**
+     * Enables launch-without-prompt by wrapping the currently unlocked DEK with a device-bound
+     * hardware Keystore key. Deleted immediately when the user turns launch verification back on.
+     */
+    fun enableQuickUnlock() {
+        synchronized(lockMonitor) {
+            val dek = activeDek ?: throw VaultLockedException()
+            val wrapped = biometricKeystore.wrapQuickUnlockDek(dek)
+            keyManager.saveQuickUnlockWrappedDek(wrapped)
+        }
+    }
+
+    fun disableQuickUnlock() {
+        synchronized(lockMonitor) {
+            biometricKeystore.deleteQuickUnlockKey()
+            keyManager.clearQuickUnlockWrappedDek()
+        }
+    }
+
+    fun hasQuickUnlockEnrolled(): Boolean = keyManager.hasQuickUnlockWrappedDek()
+
+    /**
+     * Attempts to unlock the SQLCipher vault using the device-bound Keystore quick-unlock copy.
+     * Returns true if unlocked cleanly, or false (falling back to normal lock screen) if unavailable.
+     */
+    fun tryAutoUnlockWithoutPrompt(): Boolean {
+        synchronized(lockMonitor) {
+            if (isUnlocked) return true
+            val wrapped = keyManager.readQuickUnlockWrappedDek() ?: return false
+            val dek = runCatching { biometricKeystore.unwrapQuickUnlockDek(wrapped) }.getOrNull()
+                ?: return false
+            return runCatching {
+                closeAndWipeInternal(notifyListeners = false)
+                openDatabaseWithDekLocked(dek)
+                true
+            }.getOrElse {
+                MemoryWiper.wipe(dek)
+                false
+            }
+        }
+    }
+
+    /**
+     * Records a freshly user-verified autofill event for [targetKey] so an immediate follow-up
+     * 2FA OTP field on the same website/app can be filled within 60 seconds without a second prompt.
+     */
+    fun recordAutofillVerified(targetKey: String?, itemId: String? = null) {
+        val clean = targetKey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return
+        lastAutofillVerifiedTargetKey = clean
+        lastAutofillVerifiedElapsedMs = SystemClock.elapsedRealtime()
+        if (!itemId.isNullOrBlank()) {
+            lastAutofillFilledItemId = itemId
+        }
+    }
+
+    fun canSkipOtpReauth(targetKey: String?, windowMillis: Long = AUTOFILL_OTP_GRACE_WINDOW_MS): Boolean {
+        if (!isUnlocked) return false
+        val clean = targetKey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false
+        val lastKey = lastAutofillVerifiedTargetKey ?: return false
+        val lastTime = lastAutofillVerifiedElapsedMs
+        if (lastTime <= 0L || clean != lastKey) return false
+        val elapsed = SystemClock.elapsedRealtime() - lastTime
+        return elapsed in 0L..windowMillis
+    }
+
+    fun lastAutofillItemIdForTarget(targetKey: String?): String? {
+        return if (canSkipOtpReauth(targetKey)) lastAutofillFilledItemId else null
+    }
+
+    fun clearAutofillGrace() {
+        lastAutofillVerifiedTargetKey = null
+        lastAutofillVerifiedElapsedMs = 0L
+        lastAutofillFilledItemId = null
+    }
 
     fun verifyMasterPassword(masterPassword: CharArray): Boolean =
         keyManager.verifyMasterPassword(masterPassword)
@@ -223,6 +323,7 @@ class VaultSessionManager(
     private fun closeAndWipeInternal(notifyListeners: Boolean) {
         MemoryWiper.wipe(activeDek)
         activeDek = null
+        clearAutofillGrace()
         val opened = activeOpenedDb
         activeOpenedDb = null
         runCatching { opened?.closeAndWipe() }
@@ -231,5 +332,9 @@ class VaultSessionManager(
                 runCatching { listener() }
             }
         }
+    }
+
+    companion object {
+        const val AUTOFILL_OTP_GRACE_WINDOW_MS = 60_000L
     }
 }

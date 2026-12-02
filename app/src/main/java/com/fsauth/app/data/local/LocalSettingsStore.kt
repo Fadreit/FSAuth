@@ -106,6 +106,7 @@ class DataStoreLocalSettingsStore(
             val current = resolveSettings(prefs)
             val next = transform(current)
             prefs[KEY_THEME_MODE] = next.themeMode.name
+            prefs[KEY_REQUIRE_LAUNCH_AUTH] = next.requireLaunchAuth
             prefs[KEY_BIOMETRIC_ENABLED] = next.biometricEnabled
             prefs[KEY_PERIODIC_MASTER_CHECK] = next.periodicMasterCheck
             prefs[KEY_AUTO_LOCK_OPTION] = next.autoLockOption.name
@@ -163,6 +164,7 @@ class DataStoreLocalSettingsStore(
     private suspend fun writeSettingsToDataStore(settings: SecuritySettings) {
         dataStore.edit { prefs ->
             prefs[KEY_THEME_MODE] = settings.themeMode.name
+            prefs[KEY_REQUIRE_LAUNCH_AUTH] = settings.requireLaunchAuth
             prefs[KEY_BIOMETRIC_ENABLED] = settings.biometricEnabled
             prefs[KEY_PERIODIC_MASTER_CHECK] = settings.periodicMasterCheck
             prefs[KEY_AUTO_LOCK_OPTION] = settings.autoLockOption.name
@@ -173,6 +175,7 @@ class DataStoreLocalSettingsStore(
 
     private fun hasAnySettingsInDataStore(prefs: Preferences): Boolean {
         return prefs.contains(KEY_THEME_MODE) ||
+            prefs.contains(KEY_REQUIRE_LAUNCH_AUTH) ||
             prefs.contains(KEY_BIOMETRIC_ENABLED) ||
             prefs.contains(KEY_PERIODIC_MASTER_CHECK) ||
             prefs.contains(KEY_AUTO_LOCK_OPTION) ||
@@ -190,6 +193,7 @@ class DataStoreLocalSettingsStore(
             themeMode = prefs[KEY_THEME_MODE]
                 ?.let { name -> AppThemeMode.entries.find { it.name == name } }
                 ?: fallback.themeMode,
+            requireLaunchAuth = prefs[KEY_REQUIRE_LAUNCH_AUTH] ?: fallback.requireLaunchAuth,
             biometricEnabled = prefs[KEY_BIOMETRIC_ENABLED] ?: fallback.biometricEnabled,
             periodicMasterCheck = prefs[KEY_PERIODIC_MASTER_CHECK] ?: fallback.periodicMasterCheck,
             autoLockOption = prefs[KEY_AUTO_LOCK_OPTION]
@@ -208,6 +212,7 @@ class DataStoreLocalSettingsStore(
             themeMode = mirrorPrefs.getString(NAME_THEME_MODE, null)
                 ?.let { name -> AppThemeMode.entries.find { it.name == name } }
                 ?: AppThemeMode.LIGHT,
+            requireLaunchAuth = mirrorPrefs.getBoolean(NAME_REQUIRE_LAUNCH_AUTH, true),
             biometricEnabled = mirrorPrefs.getBoolean(NAME_BIOMETRIC_ENABLED, false),
             periodicMasterCheck = mirrorPrefs.getBoolean(NAME_PERIODIC_MASTER_CHECK, false),
             autoLockOption = mirrorPrefs.getString(NAME_AUTO_LOCK_OPTION, null)
@@ -224,6 +229,7 @@ class DataStoreLocalSettingsStore(
         mirrorPrefs.edit()
             .putBoolean(MIRROR_KEY_HAS_SETTINGS, true)
             .putString(NAME_THEME_MODE, settings.themeMode.name)
+            .putBoolean(NAME_REQUIRE_LAUNCH_AUTH, settings.requireLaunchAuth)
             .putBoolean(NAME_BIOMETRIC_ENABLED, settings.biometricEnabled)
             .putBoolean(NAME_PERIODIC_MASTER_CHECK, settings.periodicMasterCheck)
             .putString(NAME_AUTO_LOCK_OPTION, settings.autoLockOption.name)
@@ -237,6 +243,7 @@ class DataStoreLocalSettingsStore(
         private const val MIRROR_KEY_HAS_SETTINGS = "mirror_has_settings"
 
         private const val NAME_THEME_MODE = "theme_mode"
+        private const val NAME_REQUIRE_LAUNCH_AUTH = "require_launch_auth"
         private const val NAME_BIOMETRIC_ENABLED = "biometric_enabled"
         private const val NAME_PERIODIC_MASTER_CHECK = "periodic_master_check"
         private const val NAME_AUTO_LOCK_OPTION = "auto_lock_option"
@@ -247,6 +254,7 @@ class DataStoreLocalSettingsStore(
         private const val NAME_ONBOARDING_COMPLETED = "onboarding_completed"
 
         private val KEY_THEME_MODE = stringPreferencesKey(NAME_THEME_MODE)
+        private val KEY_REQUIRE_LAUNCH_AUTH = booleanPreferencesKey(NAME_REQUIRE_LAUNCH_AUTH)
         private val KEY_BIOMETRIC_ENABLED = booleanPreferencesKey(NAME_BIOMETRIC_ENABLED)
         private val KEY_PERIODIC_MASTER_CHECK = booleanPreferencesKey(NAME_PERIODIC_MASTER_CHECK)
         private val KEY_AUTO_LOCK_OPTION = stringPreferencesKey(NAME_AUTO_LOCK_OPTION)

@@ -32,6 +32,9 @@ class AutoLockController(
     private var currentOption: AutoLockOption = AutoLockOption.MINUTE_1
 
     @Volatile
+    private var requireLaunchAuth: Boolean = true
+
+    @Volatile
     private var backgroundedElapsedRealtime: Long = 0L
 
     @Volatile
@@ -62,7 +65,8 @@ class AutoLockController(
         override fun onReceive(ctx: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_OFF) {
                 clearExternalPickerSuppression()
-                if (sessionManager.isUnlocked &&
+                if (requireLaunchAuth &&
+                    sessionManager.isUnlocked &&
                     (currentOption == AutoLockOption.ON_SCREEN_LOCK || currentOption == AutoLockOption.IMMEDIATE)
                 ) {
                     sessionManager.lock()
@@ -78,6 +82,7 @@ class AutoLockController(
         scope.launch {
             settingsStore.settingsFlow.collect { settings ->
                 currentOption = settings.autoLockOption
+                requireLaunchAuth = settings.requireLaunchAuth
             }
         }
 
@@ -88,7 +93,7 @@ class AutoLockController(
     }
 
     override fun onStop(owner: LifecycleOwner) {
-        if (!sessionManager.isUnlocked) return
+        if (!requireLaunchAuth || !sessionManager.isUnlocked) return
         if (isExternalPickerSuppressed()) {
             backgroundedElapsedRealtime = 0L
             return
@@ -104,7 +109,7 @@ class AutoLockController(
         clearExternalPickerSuppression()
         val bgTime = backgroundedElapsedRealtime
         backgroundedElapsedRealtime = 0L
-        if (wasSuppressed || !sessionManager.isUnlocked || bgTime <= 0L) return
+        if (!requireLaunchAuth || wasSuppressed || !sessionManager.isUnlocked || bgTime <= 0L) return
 
         val timeout = currentOption.timeoutMillis
         if (timeout >= 0L) {

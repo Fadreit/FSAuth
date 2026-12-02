@@ -44,11 +44,16 @@ interface VaultRepository {
     suspend fun saveItem(draft: VaultItemDraft): VaultItem
     suspend fun toggleStar(itemId: String): Boolean
     suspend fun moveToTrash(itemId: String)
+    suspend fun moveItemsToTrash(itemIds: List<String>)
     suspend fun restoreFromTrash(itemId: String)
+    suspend fun restoreItemsFromTrash(itemIds: List<String>)
     suspend fun deletePermanently(itemId: String)
+    suspend fun deleteItemsPermanently(itemIds: List<String>)
+    suspend fun removeTotpFromItems(itemIds: List<String>)
     suspend fun purgeExpiredTrash(nowMillis: Long = System.currentTimeMillis()): Int
     suspend fun touchLastUsed(itemId: String)
     suspend fun findAutofillCandidates(packageName: String?, webDomain: String?): List<VaultItem>
+    suspend fun findAutofillOtpCandidates(packageName: String?, webDomain: String?): List<VaultItem>
     suspend fun bindAutofillTarget(itemId: String, packageName: String?, webDomain: String?): VaultItem?
     suspend fun importItemsInTransaction(items: List<VaultItem>, strategy: DuplicateStrategy): Int
 }
@@ -194,6 +199,20 @@ class SqlCipherVaultRepository(
         }
     }
 
+    override suspend fun moveItemsToTrash(itemIds: List<String>) {
+        if (itemIds.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            val db = sessionManager.requireDatabase()
+            val now = System.currentTimeMillis()
+            db.withTransaction {
+                itemIds.chunked(200).forEach { chunk ->
+                    db.vaultDao().softDeleteBatch(chunk, now)
+                }
+            }
+            itemIds.forEach { searchIndex.remove(it) }
+        }
+    }
+
     override suspend fun restoreFromTrash(itemId: String) {
         withContext(Dispatchers.IO) {
             val db = sessionManager.requireDatabase()
@@ -205,11 +224,51 @@ class SqlCipherVaultRepository(
         }
     }
 
+    override suspend fun restoreItemsFromTrash(itemIds: List<String>) {
+        if (itemIds.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            val db = sessionManager.requireDatabase()
+            val now = System.currentTimeMillis()
+            db.withTransaction {
+                itemIds.chunked(200).forEach { chunk ->
+                    db.vaultDao().restoreFromTrashBatch(chunk, now)
+                }
+            }
+            refreshSearchIndex()
+        }
+    }
+
     override suspend fun deletePermanently(itemId: String) {
         withContext(Dispatchers.IO) {
             val db = sessionManager.requireDatabase()
             db.vaultDao().deletePermanently(itemId)
             searchIndex.remove(itemId)
+        }
+    }
+
+    override suspend fun deleteItemsPermanently(itemIds: List<String>) {
+        if (itemIds.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            val db = sessionManager.requireDatabase()
+            db.withTransaction {
+                itemIds.chunked(200).forEach { chunk ->
+                    db.vaultDao().deletePermanentlyBatch(chunk)
+                }
+            }
+            itemIds.forEach { searchIndex.remove(it) }
+        }
+    }
+
+    override suspend fun removeTotpFromItems(itemIds: List<String>) {
+        if (itemIds.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            val db = sessionManager.requireDatabase()
+            val now = System.currentTimeMillis()
+            db.withTransaction {
+                itemIds.chunked(200).forEach { chunk ->
+                    db.vaultDao().clearTotpSecretBatch(chunk, now)
+                }
+            }
         }
     }
 
@@ -248,6 +307,35 @@ class SqlCipherVaultRepository(
         }
 
         // Priority 1: Exact packageName match, Priority 2: eTLD+1 domain match
+        val ordered = LinkedHashMap<String, VaultItem>()
+        for (item in exactPackageMatches) ordered[item.id] = item
+        for (item in domainMatches) ordered.putIfAbsent(item.id, item)
+        ordered.values.toList()
+    }
+
+    override suspend fun findAutofillOtpCandidates(
+        packageName: String?,
+        webDomain: String?
+    ): List<VaultItem> = withContext(Dispatchers.IO) {
+        val db = sessionManager.databaseOrNull() ?: return@withContext emptyList()
+        val allTotpItems = db.vaultDao().getAllActiveWithRelations()
+            .map { it.toDomainModel() }
+            .filter { it.hasTotp }
+
+        val exactPackageMatches = if (!packageName.isNullOrBlank()) {
+            allTotpItems.filter { it.packageName.equals(packageName, ignoreCase = true) }
+        } else {
+            emptyList()
+        }
+
+        val domainMatches = if (!webDomain.isNullOrBlank()) {
+            allTotpItems.filter { item ->
+                item.url.isNotBlank() && DomainMatcher.domainsMatch(item.url, webDomain)
+            }
+        } else {
+            emptyList()
+        }
+
         val ordered = LinkedHashMap<String, VaultItem>()
         for (item in exactPackageMatches) ordered[item.id] = item
         for (item in domainMatches) ordered.putIfAbsent(item.id, item)
