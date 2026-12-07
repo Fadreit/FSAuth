@@ -46,6 +46,7 @@ import com.fsauth.app.domain.model.VaultItemType
 import com.fsauth.app.ui.authenticator.AuthenticatorScreen
 import com.fsauth.app.ui.authenticator.QrScanSheet
 import com.fsauth.app.ui.authenticator.TotpQrExportSheet
+import com.fsauth.app.ui.components.FSAuthHeroLogo
 import com.fsauth.app.ui.components.FSAuthSnackbarHost
 import com.fsauth.app.ui.components.LocalFSAuthSnackbarHostState
 import com.fsauth.app.ui.components.VerifyIdentitySheet
@@ -77,6 +78,7 @@ fun FSAuthApp(
     viewModel: FSAuthViewModel,
     onFlagSecureChanged: (Boolean) -> Unit,
     onRequestBiometricUnlock: () -> Unit,
+    onCancelBiometricUnlock: () -> Unit = {},
     onRequestBiometricEnroll: () -> Unit,
     onRequestBiometricVerify: () -> Unit
 ) {
@@ -86,6 +88,12 @@ fun FSAuthApp(
 
     LaunchedEffect(state.settings.flagSecureEnabled) {
         onFlagSecureChanged(state.settings.flagSecureEnabled)
+    }
+
+    LaunchedEffect(state.scene, state.isQuickUnlocking) {
+        if (state.scene != AppScene.LOCK || state.isQuickUnlocking) {
+            onCancelBiometricUnlock()
+        }
     }
 
     LaunchedEffect(state.snackbarEvent?.id) {
@@ -149,18 +157,29 @@ fun FSAuthApp(
                     )
 
                     AppScene.LOCK -> {
-                        val canUseBiometric = state.isLockPolicyReady &&
-                            state.settings.biometricEnabled &&
-                            state.biometricHardwareEnrolled &&
-                            !state.periodicMasterCheckRequired
-                        LockScreen(
-                            biometricEnabled = canUseBiometric,
-                            errorMessage = state.lockErrorMessage,
-                            isUnlocking = state.isAuthBusy,
-                            autoTriggerBiometricKey = state.autoBiometricTriggerId,
-                            onUnlockWithPassword = viewModel::unlockWithMasterPassword,
-                            onUnlockWithBiometric = onRequestBiometricUnlock
-                        )
+                        if (state.isQuickUnlocking) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(colors.bgPage),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                FSAuthHeroLogo(emblemHeight = 64.dp, wordmarkSize = 24.sp)
+                            }
+                        } else {
+                            val canUseBiometric = state.isLockPolicyReady &&
+                                state.settings.biometricEnabled &&
+                                state.biometricHardwareEnrolled &&
+                                !state.periodicMasterCheckRequired
+                            LockScreen(
+                                biometricEnabled = canUseBiometric,
+                                errorMessage = state.lockErrorMessage,
+                                isUnlocking = state.isAuthBusy,
+                                autoTriggerBiometricKey = state.autoBiometricTriggerId,
+                                onUnlockWithPassword = viewModel::unlockWithMasterPassword,
+                                onUnlockWithBiometric = onRequestBiometricUnlock
+                            )
+                        }
                     }
 
                     AppScene.MAIN -> when (state.activeTab) {

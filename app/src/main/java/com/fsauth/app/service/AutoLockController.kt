@@ -28,11 +28,13 @@ class AutoLockController(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    @Volatile
-    private var currentOption: AutoLockOption = AutoLockOption.MINUTE_1
+    private val initialCached = settingsStore.peekCachedSettings()
 
     @Volatile
-    private var requireLaunchAuth: Boolean = true
+    private var currentOption: AutoLockOption = initialCached.autoLockOption
+
+    @Volatile
+    private var requireLaunchAuth: Boolean = initialCached.requireLaunchAuth
 
     @Volatile
     private var backgroundedElapsedRealtime: Long = 0L

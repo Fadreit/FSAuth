@@ -10,6 +10,7 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.fsauth.app.crypto.BiometricKeyInvalidatedException
+import com.fsauth.app.ui.AppScene
 import com.fsauth.app.ui.FSAuthApp
 import com.fsauth.app.ui.FSAuthViewModel
 import dagger.hilt.android.AndroidEntryPoint
@@ -20,6 +21,7 @@ class MainActivity : FragmentActivity() {
     private val viewModel: FSAuthViewModel by viewModels()
 
     private var isBiometricPromptShowing = false
+    private var activeUnlockBiometricPrompt: BiometricPrompt? = null
     private var wentToBackground = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -32,6 +34,7 @@ class MainActivity : FragmentActivity() {
                 viewModel = viewModel,
                 onFlagSecureChanged = { enabled -> setFlagSecure(enabled) },
                 onRequestBiometricUnlock = { triggerBiometricUnlock() },
+                onCancelBiometricUnlock = { cancelBiometricUnlockPrompt() },
                 onRequestBiometricEnroll = { triggerBiometricEnroll() },
                 onRequestBiometricVerify = { triggerBiometricVerify() }
             )
@@ -68,8 +71,17 @@ class MainActivity : FragmentActivity() {
             BiometricManager.BIOMETRIC_SUCCESS
     }
 
+    private fun cancelBiometricUnlockPrompt() {
+        val prompt = activeUnlockBiometricPrompt ?: return
+        activeUnlockBiometricPrompt = null
+        isBiometricPromptShowing = false
+        runCatching { prompt.cancelAuthentication() }
+    }
+
     private fun triggerBiometricUnlock() {
         if (isBiometricPromptShowing) return
+        val currentState = viewModel.uiState.value
+        if (currentState.scene != AppScene.LOCK || currentState.isQuickUnlocking) return
         if (!canUseStrongBiometrics()) {
             viewModel.showMessage("当前设备未开启生物识别，请使用主密码解锁")
             return
@@ -90,6 +102,7 @@ class MainActivity : FragmentActivity() {
             ContextCompat.getMainExecutor(this),
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    activeUnlockBiometricPrompt = null
                     isBiometricPromptShowing = false
                     val authCipher = result.cryptoObject?.cipher
                     if (authCipher != null) {
@@ -100,6 +113,7 @@ class MainActivity : FragmentActivity() {
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    activeUnlockBiometricPrompt = null
                     isBiometricPromptShowing = false
                     if (errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON &&
                         errorCode != BiometricPrompt.ERROR_USER_CANCELED
@@ -109,6 +123,7 @@ class MainActivity : FragmentActivity() {
                 }
             }
         )
+        activeUnlockBiometricPrompt = prompt
 
         val promptInfo = BiometricPrompt.PromptInfo.Builder()
             .setTitle("解锁 FSAuth")
@@ -120,6 +135,7 @@ class MainActivity : FragmentActivity() {
         runCatching {
             prompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
         }.onFailure { err ->
+            activeUnlockBiometricPrompt = null
             isBiometricPromptShowing = false
             viewModel.showMessage("无法启动生物识别：${err.message.orEmpty()}")
         }

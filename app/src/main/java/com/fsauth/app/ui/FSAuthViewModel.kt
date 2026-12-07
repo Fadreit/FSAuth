@@ -106,6 +106,7 @@ data class FSAuthUiState(
     val genConfig: PasswordGenConfig = PasswordGenConfig(),
     val genPreview: String = PasswordGenerator.generate(PasswordGenConfig()),
     val isAuthBusy: Boolean = false,
+    val isQuickUnlocking: Boolean = false,
     val isVaultInitialized: Boolean = false,
     val lockErrorMessage: String? = null,
     val isLockPolicyReady: Boolean = false,
@@ -146,6 +147,9 @@ class FSAuthViewModel @Inject constructor(
             sessionManager.hasQuickUnlockEnrolled()
 
     @Volatile
+    private var isQuickAutoUnlockPending = willAttemptQuickAutoUnlock
+
+    @Volatile
     private var suppressNextAutoBiometric = false
 
     @Volatile
@@ -157,7 +161,8 @@ class FSAuthViewModel @Inject constructor(
         FSAuthUiState(
             scene = initialScene,
             settings = initialCachedSettings,
-            autoBiometricTriggerId = if (initialScene == AppScene.LOCK && !willAttemptQuickAutoUnlock) 1 else 0,
+            isQuickUnlocking = willAttemptQuickAutoUnlock,
+            autoBiometricTriggerId = 0,
             isVaultInitialized = sessionManager.isVaultInitialized(),
             biometricHardwareEnrolled = sessionManager.hasBiometricEnrolled()
         )
@@ -171,27 +176,40 @@ class FSAuthViewModel @Inject constructor(
             val initialLoaded = runCatching { settingsStore.load() }.getOrElse { initialCachedSettings }
             _uiState.update { it.copy(settings = initialLoaded) }
 
-            if (!manuallyLockedInSession &&
+            val shouldQuickUnlock = !manuallyLockedInSession &&
                 sessionManager.sessionState.value == VaultSessionState.LOCKED &&
                 !initialLoaded.requireLaunchAuth &&
                 sessionManager.hasQuickUnlockEnrolled()
-            ) {
-                val autoUnlocked = withContext(Dispatchers.Default) {
-                    sessionManager.tryAutoUnlockWithoutPrompt()
-                }
-                if (!autoUnlocked) {
-                    _uiState.update {
-                        it.copy(autoBiometricTriggerId = it.autoBiometricTriggerId + 1)
-                    }
-                    refreshPeriodicCheckFlag(initialLoaded)
-                }
+
+            if (shouldQuickUnlock) {
+                attemptQuickAutoUnlock(initialLoaded)
             } else {
+                val hadPendingQuickUnlock = isQuickAutoUnlockPending || _uiState.value.isQuickUnlocking
+                isQuickAutoUnlockPending = false
+                if (hadPendingQuickUnlock && sessionManager.sessionState.value == VaultSessionState.LOCKED) {
+                    val shouldPrompt = !suppressNextAutoBiometric
+                    suppressNextAutoBiometric = false
+                    _uiState.update {
+                        it.copy(
+                            isQuickUnlocking = false,
+                            autoBiometricTriggerId = if (shouldPrompt) {
+                                it.autoBiometricTriggerId + 1
+                            } else {
+                                it.autoBiometricTriggerId
+                            }
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(isQuickUnlocking = false) }
+                }
                 refreshPeriodicCheckFlag(initialLoaded)
             }
 
             settingsStore.settingsFlow.collect { loadedSettings ->
                 _uiState.update { it.copy(settings = loadedSettings) }
-                refreshPeriodicCheckFlag(loadedSettings)
+                if (!isQuickAutoUnlockPending && !_uiState.value.isQuickUnlocking) {
+                    refreshPeriodicCheckFlag(loadedSettings)
+                }
             }
         }
 
@@ -200,10 +218,12 @@ class FSAuthViewModel @Inject constructor(
             sessionManager.sessionState.collect { sessionState ->
                 when (sessionState) {
                     VaultSessionState.UNINITIALIZED -> {
+                        isQuickAutoUnlockPending = false
                         suppressNextAutoBiometric = false
                         _uiState.update {
                             it.copy(
                                 scene = AppScene.ONBOARDING,
+                                isQuickUnlocking = false,
                                 vaultItems = emptyList(),
                                 passkeys = emptyList(),
                                 trashItems = emptyList(),
@@ -214,30 +234,62 @@ class FSAuthViewModel @Inject constructor(
                         }
                     }
                     VaultSessionState.LOCKED -> {
-                        val shouldAutoPrompt = !suppressNextAutoBiometric
-                        suppressNextAutoBiometric = false
-                        // Immediately wipe plaintext lists from ViewModel memory upon lock
-                        _uiState.update {
-                            it.copy(
-                                scene = AppScene.LOCK,
-                                vaultItems = emptyList(),
-                                passkeys = emptyList(),
-                                trashItems = emptyList(),
-                                importPreview = null,
-                                transferError = null,
-                                fabExpanded = false,
-                                activeSheet = null,
-                                biometricHardwareEnrolled = sessionManager.hasBiometricEnrolled(),
-                                autoBiometricTriggerId = if (shouldAutoPrompt) {
-                                    it.autoBiometricTriggerId + 1
-                                } else {
-                                    it.autoBiometricTriggerId
+                        val deferToQuickUnlock = isQuickAutoUnlockPending ||
+                            (!manuallyLockedInSession &&
+                                !_uiState.value.settings.requireLaunchAuth &&
+                                sessionManager.hasQuickUnlockEnrolled())
+                        if (deferToQuickUnlock) {
+                            val alreadyPending = isQuickAutoUnlockPending
+                            isQuickAutoUnlockPending = true
+                            // Wipe plaintext lists immediately while silently unlocking via quick-unlock key
+                            _uiState.update {
+                                it.copy(
+                                    scene = AppScene.LOCK,
+                                    isQuickUnlocking = true,
+                                    isLockPolicyReady = false,
+                                    vaultItems = emptyList(),
+                                    passkeys = emptyList(),
+                                    trashItems = emptyList(),
+                                    importPreview = null,
+                                    transferError = null,
+                                    fabExpanded = false,
+                                    activeSheet = null,
+                                    biometricHardwareEnrolled = sessionManager.hasBiometricEnrolled()
+                                )
+                            }
+                            if (!alreadyPending) {
+                                viewModelScope.launch {
+                                    attemptQuickAutoUnlock(_uiState.value.settings)
                                 }
-                            )
+                            }
+                        } else {
+                            val shouldAutoPrompt = !suppressNextAutoBiometric
+                            suppressNextAutoBiometric = false
+                            // Immediately wipe plaintext lists from ViewModel memory upon lock
+                            _uiState.update {
+                                it.copy(
+                                    scene = AppScene.LOCK,
+                                    isQuickUnlocking = false,
+                                    vaultItems = emptyList(),
+                                    passkeys = emptyList(),
+                                    trashItems = emptyList(),
+                                    importPreview = null,
+                                    transferError = null,
+                                    fabExpanded = false,
+                                    activeSheet = null,
+                                    biometricHardwareEnrolled = sessionManager.hasBiometricEnrolled(),
+                                    autoBiometricTriggerId = if (shouldAutoPrompt) {
+                                        it.autoBiometricTriggerId + 1
+                                    } else {
+                                        it.autoBiometricTriggerId
+                                    }
+                                )
+                            }
+                            refreshPeriodicCheckFlag(_uiState.value.settings)
                         }
-                        refreshPeriodicCheckFlag(_uiState.value.settings)
                     }
                     VaultSessionState.UNLOCKED -> {
+                        isQuickAutoUnlockPending = false
                         suppressNextAutoBiometric = false
                         manuallyLockedInSession = false
                         val unlockedFromLock = _uiState.value.scene == AppScene.LOCK
@@ -248,6 +300,7 @@ class FSAuthViewModel @Inject constructor(
                         _uiState.update {
                             it.copy(
                                 scene = if (onboardingDone) AppScene.MAIN else AppScene.ONBOARDING,
+                                isQuickUnlocking = false,
                                 isVaultInitialized = true,
                                 lockErrorMessage = null,
                                 periodicMasterCheckRequired = false,
@@ -273,6 +326,38 @@ class FSAuthViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    private suspend fun attemptQuickAutoUnlock(settings: SecuritySettings) {
+        isQuickAutoUnlockPending = true
+        _uiState.update {
+            it.copy(
+                isQuickUnlocking = true,
+                isLockPolicyReady = false
+            )
+        }
+        val autoUnlocked = withContext(Dispatchers.Default) {
+            sessionManager.tryAutoUnlockWithoutPrompt()
+        }
+        if (autoUnlocked) {
+            isQuickAutoUnlockPending = false
+            return
+        }
+        // Fallback cleanly to the normal lock screen if the device-bound quick-unlock key is unavailable
+        isQuickAutoUnlockPending = false
+        val shouldPrompt = !suppressNextAutoBiometric
+        suppressNextAutoBiometric = false
+        _uiState.update {
+            it.copy(
+                isQuickUnlocking = false,
+                autoBiometricTriggerId = if (shouldPrompt) {
+                    it.autoBiometricTriggerId + 1
+                } else {
+                    it.autoBiometricTriggerId
+                }
+            )
+        }
+        refreshPeriodicCheckFlag(settings)
     }
 
     private suspend fun refreshPeriodicCheckFlag(settings: SecuritySettings) {
@@ -518,6 +603,7 @@ class FSAuthViewModel @Inject constructor(
     }
 
     fun lockVault() {
+        isQuickAutoUnlockPending = false
         suppressNextAutoBiometric = true
         manuallyLockedInSession = true
         sessionManager.lock()
@@ -526,6 +612,16 @@ class FSAuthViewModel @Inject constructor(
     fun onReturnedToForeground() {
         val state = _uiState.value
         if (state.scene == AppScene.LOCK) {
+            if (state.isQuickUnlocking || isQuickAutoUnlockPending) return
+            if (!manuallyLockedInSession &&
+                !state.settings.requireLaunchAuth &&
+                sessionManager.hasQuickUnlockEnrolled()
+            ) {
+                viewModelScope.launch {
+                    attemptQuickAutoUnlock(state.settings)
+                }
+                return
+            }
             _uiState.update { it.copy(autoBiometricTriggerId = it.autoBiometricTriggerId + 1) }
         }
     }
